@@ -10,7 +10,7 @@
     <form id="prepare-form"><div class="row g-3">
       <div class="col-md-6"><label for="subject" class="form-label">Repository</label><select id="subject" class="form-select" required>{% for subject in subjects %}<option value="{{ subject.id }}" data-name="{{ subject.name }}" data-class="{{ subject.data_class }}">{{ subject.name }} ({{ subject.id }}) · {{ subject.data_class }}</option>{% endfor %}</select></div>
       <div class="col-md-6"><label for="revision" class="form-label">Revision or scope</label><input id="revision" class="form-control" value="latest" maxlength="160" required><div class="form-text">Use an exact commit, deliberately selected <code>latest</code>, or <code>working-tree</code> to include the explicitly bounded current changes.</div></div>
-      <div class="col-md-4"><label for="destination" class="form-label">Handoff destination</label><select id="destination" class="form-select"><option value="codex">Codex · local workspace</option><option value="opencode">OpenCode · local workspace</option><option value="claude_code">Claude Code · local workspace</option><option value="chatgpt_web">ChatGPT web · self-contained</option><option value="claude_web">Claude web · self-contained</option><option value="worker">Worker · structured only, no dispatch</option><option value="local">Local model · capacity unverified</option></select></div>
+      <div class="col-md-4"><label for="destination" class="form-label">Handoff destination</label><select id="destination" class="form-select"><option value="codex">Codex · local workspace</option><option value="opencode">OpenCode · local workspace</option><option value="claude_code">Claude Code · local workspace</option><option value="chatgpt_web">ChatGPT web · self-contained</option><option value="claude_web">Claude web · self-contained</option><option value="worker">Worker · structured only, no dispatch</option><option value="local">Local only · prepare here, no dispatch</option></select></div>
       <div class="col-md-4"><label for="size-profile" class="form-label">Context size</label><select id="size-profile" class="form-select"><option value="compact">Compact · 8,000</option><option value="standard" selected>Standard · 32,000</option><option value="detailed">Detailed · 64,000</option><option value="custom">Custom · up to 1,000,000</option></select></div>
       <div class="col-md-4" id="custom-budget-wrap" hidden><label for="custom-budget" class="form-label">Custom estimated token budget</label><input id="custom-budget" type="number" min="1" max="1000000" step="1" value="100000" class="form-control"></div>
       <div class="col-12"><label for="operation" class="form-label">Operation</label><select id="operation" class="form-select"></select><div class="form-text">Only executable processes applicable to the attached context are listed. Prompt preparation does not execute the requested work.</div></div>
@@ -25,6 +25,21 @@
     <div class="card"><div class="card-header">Rendered prompt</div><pre id="prompt-output" class="card-body text-wrap mb-0" style="white-space:pre-wrap"></pre></div>
     <details class="mt-3"><summary>Inspect provenance and context measurement</summary><pre id="package-output" class="border rounded p-3 mt-2" style="white-space:pre-wrap;max-height:32rem;overflow:auto"></pre></details>
   </section>
+  <section id="response-panel" class="card mt-3" hidden>
+    <div class="card-header">Import a returned response</div>
+    <div class="card-body">
+      <p class="small text-muted">Select a retained prompt package and response, inspect its provenance and freshness, then explicitly submit a research response to Writer Evidence. Intake remains raw and unverified.</p>
+      <label for="response-package" class="form-label">Original prompt package</label>
+      <select id="response-package" class="form-select mb-2"></select>
+      <details class="mb-3"><summary>Inspect selected package</summary><pre id="response-package-detail" class="border rounded p-3 mt-2" style="white-space:pre-wrap;max-height:24rem;overflow:auto"></pre></details>
+      <div class="row g-2 mb-2"><div class="col-md-6"><label for="reported-provider" class="form-label">Provider (reported)</label><input id="reported-provider" class="form-control" maxlength="200"></div><div class="col-md-6"><label for="reported-model" class="form-label">Model (reported)</label><input id="reported-model" class="form-control" maxlength="200"></div></div>
+      <label for="response-file" class="form-label">Import text file (optional)</label><input id="response-file" class="form-control mb-2" type="file" accept=".txt,.md,.json,.yaml,.yml,text/plain,application/json">
+      <label for="response-raw" class="form-label">Returned response</label><textarea id="response-raw" class="form-control" rows="10" maxlength="2000000"></textarea>
+      <div class="mt-2"><button id="import-response" class="btn btn-primary" type="button">Retain response</button><button id="refresh-packages" class="btn btn-outline-secondary ms-2" type="button">Load retained packages</button><button id="submit-evidence" class="btn btn-warning ms-2" type="button" disabled>Submit selected research response to Writer Evidence</button><span id="response-status" class="ms-2" role="status"></span></div>
+      <div id="response-receipt" class="mt-3" hidden><h3 class="h6">Retained response and assessment</h3><a id="workbench-candidate-link" class="btn btn-sm btn-outline-primary mb-2" hidden>Inspect exact-edit candidate in Workbench</a><button id="refresh-freshness" class="btn btn-sm btn-outline-primary mb-2" type="button">Reassess freshness from Writer and Mission</button><pre id="response-assessment" class="border rounded p-3" style="white-space:pre-wrap;max-height:30rem;overflow:auto"></pre></div>
+      <div id="response-history" class="mt-3"></div>
+    </div>
+  </section>
 </div></div>
 <script>
 (() => {
@@ -34,7 +49,7 @@
   const form = document.getElementById('prepare-form'), status = document.getElementById('status');
   const selector = document.getElementById('subject'), confirmWrap = document.getElementById('external-confirm-wrap'), confirmBox = document.getElementById('external-confirm');
   const sizeSelect = document.getElementById('size-profile'), customBudgetWrap = document.getElementById('custom-budget-wrap');
-  let context = null, result = null, generation = 0, activeController = null;
+  let context = null, result = null, generation = 0, activeController = null, selectedPackage = null;
   const uuid = () => crypto.randomUUID();
   const operationLabel = row => `${row.verb.replaceAll('_',' ')} · ${row.id} v${row.version}`;
   const setOperations = rows => {
@@ -46,10 +61,11 @@
   const documentProcesses = doc => processCatalogue.filter(row => row.status === 'executable'
     && row.document_types.split(',').includes(doc.document_type) && row.scopes.split(',').includes(doc.scope));
   const clearResult = () => {
-    result = null;
+    result = null; selectedPackage = null;
     document.getElementById('result').hidden = true;
     document.getElementById('prompt-output').textContent = '';
     document.getElementById('package-output').textContent = '';
+    document.getElementById('response-panel').hidden = true;
     if (/^(Markdown copied|Clipboard write failed)/.test(status.textContent)) status.textContent = '';
   };
   const invalidateResult = () => {
@@ -68,7 +84,7 @@
     && (raw.revision === null || typeof raw.revision === 'string' && /^(latest|working-tree|[0-9a-fA-F]{7,64})$/.test(raw.revision))
     && (raw.view === undefined || raw.view === null || typeof raw.view === 'string' && raw.view.length <= 120)
     && (raw.requested_mode === undefined || ['generate_prompt','chat','process','inspect'].includes(raw.requested_mode))
-    && (raw.application !== 'workbench' || !!raw.document_context && raw.document_context.schema_version === 'stephanie.document-context.v1'
+    && (!raw.document_context || raw.document_context.schema_version === 'stephanie.document-context.v1'
       && typeof raw.document_context.content === 'string' && raw.document_context.content.length <= 1000000
       && /^[A-Za-z0-9._-]{1,120}$/.test(raw.document_context.document_id || '')
       && ['document','book','chapter','section','selection'].includes(raw.document_context.scope)
@@ -83,12 +99,13 @@
       status.textContent = 'Host context rejected. Select a repository and enter an exact commit or deliberately type latest.';
       return;
     }
-    if(raw.application==='workbench'){
+    if(raw.document_context){
       let hostOption=[...selector.options].find(option=>option.value===raw.subject);
       if(!hostOption){hostOption=document.createElement('option');hostOption.value=raw.subject;hostOption.textContent=raw.document_context.document_title||raw.subject;hostOption.dataset.class=raw.document_context.classification||'internal';selector.add(hostOption);}
       context=raw;card.hidden=false;contextBox.textContent=JSON.stringify({...raw,document_context:{...raw.document_context,content:`[attached ${raw.document_context.content.length} characters]`}},null,2);
-      selector.value=raw.subject;selector.disabled=true;document.getElementById('revision').value='';document.getElementById('revision').readOnly=true;
+      selector.value=raw.subject;selector.disabled=true;document.getElementById('revision').value='';document.getElementById('revision').required=false;document.getElementById('revision').readOnly=true;
       const options=documentProcesses(raw.document_context); setOperations(options);
+      if (raw.selected_operation && options.some(row => row.id === raw.selected_operation)) document.getElementById('operation').value = raw.selected_operation;
       updateClass();status.textContent=`Attached ${raw.document_context.document_title||raw.subject} · ${raw.document_context.scope} · ${raw.document_context.content.length.toLocaleString()} characters. Generate when ready.`;return;
     }
     const match = [...selector.options].find(option => option.value === raw.subject || option.dataset.name === raw.subject);
@@ -103,6 +120,7 @@
     setOperations(repositoryProcesses());
     selector.value = match.value;
     selector.disabled = context.application === 'mission';
+    document.getElementById('revision').required = true;
     document.getElementById('revision').value = context.revision || '';
     document.getElementById('revision').readOnly = context.application === 'mission' && !!context.revision;
     updateClass();
@@ -112,7 +130,7 @@
   };
   window.addEventListener('stephanie.open', event => acceptContext(event.detail));
   window.addEventListener('message', event => { if (event.source === window.parent && allowedOrigins.has(event.origin)) acceptContext(event.data); });
-  const updateClass = () => { const row = selector.selectedOptions[0], needs = row && ['internal','personal'].includes(row.dataset.class); confirmWrap.hidden = !needs; if (!needs) confirmBox.checked = false; };
+  const updateClass = () => { const row = selector.selectedOptions[0], needs = row && ['internal','personal'].includes(row.dataset.class) && document.getElementById('destination').value !== 'local'; confirmWrap.hidden = !needs; if (!needs) confirmBox.checked = false; };
   selector.addEventListener('change', () => {
     invalidateResult();
     confirmBox.checked = false;
@@ -121,24 +139,33 @@
   }); updateClass();
   setOperations(repositoryProcesses());
   sizeSelect.addEventListener('change', () => { customBudgetWrap.hidden = sizeSelect.value !== 'custom'; invalidateResult(); });
-  ['revision','destination','operation','instructions','custom-budget'].forEach(id =>
+  ['revision','operation','instructions','custom-budget'].forEach(id =>
     document.getElementById(id).addEventListener('input', invalidateResult));
+  document.getElementById('destination').addEventListener('change', () => { invalidateResult(); updateClass(); });
   const download = (name, data, type) => { const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([data], {type})); link.download = name; link.click(); URL.revokeObjectURL(link.href); };
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (form.dataset.busy) return;
     const row = selector.selectedOptions[0];
-    if (row && ['internal','personal'].includes(row.dataset.class) && !confirmBox.checked) { status.textContent = 'Confirm external handoff eligibility before preparing an export.'; return; }
+    if (row && ['internal','personal'].includes(row.dataset.class) && document.getElementById('destination').value !== 'local' && !confirmBox.checked) { status.textContent = 'Confirm external handoff eligibility before preparing an export.'; return; }
     form.dataset.busy = '1'; document.getElementById('generate').disabled = true; status.textContent = 'Preparing prompt locally…';
     const thisGeneration = ++generation;
     const controller = new AbortController(); activeController = controller;
     const activeContext = context || {schema_version:'stephanie.context.v1',event_type:'stephanie.open',event_id:uuid(),correlation_id:uuid(),application:'other',context_type:'repository',subject:selector.value,revision:document.getElementById('revision').value,requested_mode:'generate_prompt'};
     try {
       const custom = sizeSelect.value === 'custom' ? Number(document.getElementById('custom-budget').value) : null;
-      const response = await fetch('/stephanie/prepare-prompt', {method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({request_id:uuid(),context:{...activeContext,subject:selector.value,revision:document.getElementById('revision').value},document_context:activeContext.document_context||null,operation:document.getElementById('operation').value,instructions:document.getElementById('instructions').value,external_handoff_confirmed:confirmBox.checked,destination:document.getElementById('destination').value,size_profile:sizeSelect.value,custom_token_budget:custom})});
+      const revision = activeContext.document_context ? activeContext.revision : document.getElementById('revision').value;
+      const response = await fetch('/stephanie/prepare-prompt', {method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({request_id:uuid(),context:{...activeContext,subject:selector.value,revision},document_context:activeContext.document_context||null,operation:document.getElementById('operation').value,instructions:document.getElementById('instructions').value,external_handoff_confirmed:confirmBox.checked,destination:document.getElementById('destination').value,size_profile:sizeSelect.value,custom_token_budget:custom})});
       const payload = await response.json(); if (!response.ok) throw new Error(payload.detail || 'Prompt preparation failed');
       if (thisGeneration !== generation) return;
       if (activeContext.application === 'mission' && activeContext.revision && payload.package?.subject?.revision !== activeContext.revision) throw new Error('Prepared prompt revision does not match the pinned Mission commit.');
       result = payload; document.getElementById('result').hidden = false; document.getElementById('prompt-output').textContent = payload.package.prompt; document.getElementById('package-output').textContent = JSON.stringify(payload.package, null, 2);
+      selectedPackage = payload.package;
+      const responsePanel = document.getElementById('response-panel'); responsePanel.hidden = false;
+      const packageSelect = document.getElementById('response-package');
+      packageSelect.replaceChildren(new Option(`${payload.package.process.id} · ${payload.package.subject.revision} · ${payload.package.package_digest || payload.package.prompt_package_id || 'identity unavailable'}`, payload.package.package_digest || payload.package.prompt_package_id));
+      packageSelect.dataset.package = JSON.stringify(payload.package);
+      document.getElementById('response-package-detail').textContent = JSON.stringify({process:payload.package.process,subject:payload.package.subject,capsule:payload.package.capsule,stage:payload.package.stage,output_contract:payload.package.output_contract,package_digest:payload.package.package_digest||payload.package.prompt_package_id}, null, 2);
+      await loadResponses();
       const measurement = payload.package.context_measurement;
       status.textContent = `Prepared for ${payload.subject.id} at ${payload.package.subject.revision}; ${measurement.estimated_rendered_prompt_tokens} estimated prompt tokens (${measurement.estimated_projection_tokens} projection); ${measurement.incomplete_context ? 'context incomplete' : 'no projection omissions'}; not dispatched.`;
       document.getElementById('export-block').hidden = payload.subject.data_class === 'protected_evaluation';
@@ -166,6 +193,23 @@
   });
   document.getElementById('download-md').addEventListener('click', () => { if (result) download('capsule-prompt.md',result.markdown,'text/markdown'); });
   document.getElementById('download-json').addEventListener('click', () => { if (result) download('capsule-prompt.json',JSON.stringify(result.package,null,2),'application/json'); });
+  const packageSelect = document.getElementById('response-package');
+  let selectedResponseId = null;
+  const showWorkbenchHandoff = detail => { const link=document.getElementById('workbench-candidate-link'); const url=detail?.workbench_handoff_url; if(url){link.href=url;link.hidden=false;}else{link.removeAttribute('href');link.hidden=true;} };
+  const loadResponses = async () => {
+    const digest = packageSelect.value; if (!digest) return;
+    try { const response = await fetch(`/stephanie/responses/${encodeURIComponent(digest)}`); const rows = await response.json(); if (!response.ok) throw new Error(rows.detail || 'Could not load responses');
+      const host = document.getElementById('response-history'); host.replaceChildren();
+      if (!rows.length) { host.textContent = 'No responses retained for this package.'; return; }
+      rows.forEach(row => { const button = document.createElement('button'); button.type='button'; button.className='btn btn-sm btn-outline-secondary me-2 mb-2'; button.textContent=`${row.response_id} · ${row.content_digest} · ${row.imported_at}`; button.addEventListener('click', async()=>{const r=await fetch(`/stephanie/response/${encodeURIComponent(row.response_id)}`);const detail=await r.json();if(!r.ok)throw new Error(detail.detail||'Could not inspect retained response');selectedResponseId=row.response_id;document.getElementById('response-receipt').hidden=false;document.getElementById('response-assessment').textContent=JSON.stringify(detail,null,2);showWorkbenchHandoff(detail);const intake=document.getElementById('submit-evidence');intake.disabled=(detail.assessment?.process_id && detail.assessment.process_id!=='chapter.research.discover')||selectedPackage?.process?.id!=='chapter.research.discover';});host.append(button); });
+    } catch (error) { document.getElementById('response-status').textContent=error.message; }
+  };
+  packageSelect.addEventListener('change', async()=>{try{const response=await fetch(`/stephanie/response-package/${encodeURIComponent(packageSelect.value)}`);const pack=await response.json();if(!response.ok)throw new Error(pack.detail||'Could not inspect package');selectedPackage=pack;document.getElementById('response-package-detail').textContent=JSON.stringify({process:pack.process,subject:pack.subject,capsule:pack.capsule,stage:pack.stage,output_contract:pack.output_contract,package_digest:pack.package_digest||pack.prompt_package_id},null,2);await loadResponses();}catch(error){document.getElementById('response-status').textContent=error.message;}});
+  document.getElementById('refresh-packages').addEventListener('click', async()=>{if(!context?.document_context){document.getElementById('response-status').textContent='Historical package lookup is available when a host context is attached.';return;} const doc=context.document_context;try{const qs=new URLSearchParams({subject_id:doc.document_id,process_id:context.selected_operation||document.getElementById('operation').value});const response=await fetch(`/stephanie/response-packages?${qs}`);const rows=await response.json();if(!response.ok)throw new Error(rows.detail||'Could not load packages');packageSelect.replaceChildren(...rows.map(row=>new Option(`${row.process_id} · ${row.source_revision} · ${row.package_digest}`,row.package_digest)));await loadResponses();}catch(error){document.getElementById('response-status').textContent=error.message;}});
+  document.getElementById('response-file').addEventListener('change',async event=>{const file=event.target.files?.[0];if(!file)return;if(file.size>2000000){document.getElementById('response-status').textContent='Response file exceeds the 2 MB limit.';event.target.value='';return;}document.getElementById('response-raw').value=await file.text();event.target.dataset.filename=file.name;});
+  document.getElementById('refresh-freshness').addEventListener('click',async()=>{if(!selectedResponseId)return;const button=document.getElementById('refresh-freshness');button.disabled=true;try{const r=await fetch(`/stephanie/response/${encodeURIComponent(selectedResponseId)}/refresh-freshness`,{method:'POST'});const body=await r.json();if(!r.ok)throw new Error(body.detail||'Freshness assessment failed');const detail=await fetch(`/stephanie/response/${encodeURIComponent(selectedResponseId)}`);const result=await detail.json();document.getElementById('response-assessment').textContent=JSON.stringify(result,null,2);showWorkbenchHandoff(result);document.getElementById('response-status').textContent=`Freshness assessment appended: ${body.freshness}.`; }catch(error){document.getElementById('response-status').textContent=error.message;}finally{button.disabled=false;}});
+  document.getElementById('import-response').addEventListener('click',async()=>{const raw=document.getElementById('response-raw').value,digest=packageSelect.value;if(!digest||!raw){document.getElementById('response-status').textContent='Select a package and provide response text.';return;}const button=document.getElementById('import-response');button.disabled=true;document.getElementById('response-status').textContent='Retaining response…';try{const response=await fetch('/stephanie/import-response',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package_digest:digest,raw_response:raw,context,reported_provider:document.getElementById('reported-provider').value||null,reported_model:document.getElementById('reported-model').value||null,import_source:document.getElementById('response-file').dataset.filename?'file':'paste'})});const body=await response.json();if(!response.ok)throw new Error(body.detail||'Response import failed');selectedResponseId=body.receipt?.response_id||null;document.getElementById('response-receipt').hidden=false;document.getElementById('response-assessment').textContent=JSON.stringify(body,null,2);document.getElementById('response-status').textContent=body.duplicate?'Exact duplicate already retained.':'Response retained. Select it below to inspect and submit research to Evidence.';await loadResponses();}catch(error){document.getElementById('response-status').textContent=error.message;}finally{button.disabled=false;}});
+  document.getElementById('submit-evidence').addEventListener('click',async()=>{if(!selectedResponseId||!packageSelect.value)return;const button=document.getElementById('submit-evidence');button.disabled=true;document.getElementById('response-status').textContent='Rechecking Capsule provenance and current source identity…';try{const r=await fetch(`/stephanie/response/${encodeURIComponent(selectedResponseId)}/import-research-candidates`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package_digest:packageSelect.value})});const body=await r.json();if(!r.ok)throw new Error(body.detail||'Evidence intake was refused');const detail=await fetch(`/stephanie/response/${encodeURIComponent(selectedResponseId)}`);const assessed=await detail.json();document.getElementById('response-assessment').textContent=JSON.stringify({intake:body,response:assessed},null,2);showWorkbenchHandoff(assessed);document.getElementById('response-status').textContent=`Writer Evidence intake: ${body.evidence_intake?.candidate_state||'UNKNOWN'} · unverified and pending review.`;}catch(error){document.getElementById('response-status').textContent=error.message;}finally{button.disabled=false;}});
   const initial = {{ context_event|default('')|tojson }}; if (initial) { try { acceptContext(JSON.parse(initial)); } catch (_) {} }
 })();
 </script>

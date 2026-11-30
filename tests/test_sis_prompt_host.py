@@ -45,6 +45,8 @@ def test_isolated_prompt_host_serves_existing_authenticated_prompt_route(monkeyp
     assert login.headers["content-security-policy"] == "frame-ancestors 'self' http://127.0.0.1:5173"
     assert accepted.status_code == 303
     assert page.status_code == 200
+    assert page.headers["content-security-policy"] == "frame-ancestors 'self' http://127.0.0.1:5173"
+    assert "x-frame-options" not in page.headers
     assert "Stephanie" in page.text and "repository.review" in page.text
     assert "readOnly = context.application === 'mission' && !!context.revision" in page.text
     assert "confirmBox.checked = false" in page.text

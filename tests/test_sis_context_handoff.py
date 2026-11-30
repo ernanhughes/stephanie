@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from sis.routes import stephanie as routes
 from sis.services.context_handoff import StephanieContextHandoff
-from sis.services.capsule_prompt_client import CapsulePromptClient
+from sis.services.capsule_prompt_client import CapsulePromptClient, CapsulePromptError
 
 
 def _context(**overrides):
@@ -95,12 +95,18 @@ def test_prepare_prompt_is_idempotent_and_context_revision_bound(monkeypatch):
         routes.prepare_prompt(unconfirmed)
     assert exc.value.status_code == 422
     assert fake.calls == 0
+    local_only = routes.PreparePromptRequest(request_id="local-only", context=_context(),
+        destination="local", size_profile="standard")
+    local_result = routes.prepare_prompt(local_only).body
+    assert b'"destination":"local"' in local_result
+    assert b'"external_submission_verified":false' in local_result
+    assert fake.calls == 1
     request = routes.PreparePromptRequest(request_id="stable-request", context=_context(), external_handoff_confirmed=True,
         destination="chatgpt_web", size_profile="standard")
     first = routes.prepare_prompt(request).body
     second = routes.prepare_prompt(request).body
     assert first == second
-    assert fake.calls == 1
+    assert fake.calls == 2
     assert b"Destination: chatgpt_web" in first
     assert b"not_dispatched" in first
     changed = routes.PreparePromptRequest(request_id="stable-request", context=_context(revision="b" * 40), external_handoff_confirmed=True,
@@ -122,3 +128,66 @@ def test_capsule_child_environment_does_not_forward_database_or_provider_secrets
     assert "CAPSULE_DSN" not in env
     assert "OPENAI_API_KEY" not in env
     assert env["PATH"] == "C:/Windows"
+
+
+def test_mission_chapter_context_resolves_selected_capsule_process_without_dispatch(monkeypatch):
+    import hashlib
+
+    from fastapi import HTTPException
+
+    text = "# A chapter\n\nA bounded snapshot.\n"
+    fingerprint = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    doc = {"schema_version": "stephanie.document-context.v1", "document_id": "distillation-03-chapter",
+        "document_title": "Distillation Chapter 03", "document_type": "technical_book", "scope": "chapter",
+        "classification": "internal", "document_state": "saved", "document_revision": fingerprint,
+        "content_fingerprint": fingerprint, "content": text}
+
+    class FakeClient:
+        calls = 0
+        def processes(self):
+            return [{"id": "chapter.research.discover", "status": "executable",
+                     "document_types": "technical_book", "scopes": "chapter"}]
+        def prepare_document(self, **kwargs):
+            self.calls += 1
+            assert kwargs["process_id"] == "chapter.research.discover"
+            assert kwargs["document_context"]["document_revision"] == fingerprint
+            assert kwargs["destination"] == "local"
+            return {"process": {"id": kwargs["process_id"], "version": "1.0"},
+                "destination": {"label": "local"}, "size_profile": {"id": "standard"},
+                "stage": {"id": "research_discovery", "prompt_digest": "sha256:prompt"},
+                "subject": {"id": doc["document_id"], "revision": fingerprint},
+                "capsule": {"id": "cap-1", "digest": "sha256:capsule"},
+                "context_measurement": {"estimated_projection_tokens": 10, "projection_budget_tokens": 32000,
+                    "estimated_rendered_prompt_tokens": 20, "incomplete_context": False},
+                "prompt": "Discover research.", "dispatch": {"status": "not_dispatched"}}
+
+    fake = FakeClient()
+    monkeypatch.setattr(routes, "_client", lambda: fake)
+    context = _context(context_type="book.technical", subject=doc["document_id"], revision=None,
+        document_id=doc["document_id"], document_revision=fingerprint, chapter_id="03-chapter",
+        scope="chapter", document_type="technical_book", content_fingerprint=fingerprint,
+        document_context=doc, selected_operation="chapter.research.discover")
+    request = routes.PreparePromptRequest(context=context, operation="chapter.research.discover")
+    external_request = request.model_copy(update={"destination": "codex"})
+    with pytest.raises(HTTPException) as exc:
+        routes.prepare_prompt(external_request)
+    assert exc.value.status_code == 422
+    assert "explicit external handoff decision" in str(exc.value.detail)
+    assert fake.calls == 0
+    local_request = request.model_copy(update={"destination": "local"})
+    response = routes.prepare_prompt(local_request)
+    assert response.status_code == 200
+    assert fake.calls == 1
+
+
+def test_capsule_unavailable_is_returned_as_gateway_error_without_dispatch(monkeypatch):
+    class UnavailableClient:
+        def processes(self):
+            raise CapsulePromptError("injected Capsule outage")
+
+    monkeypatch.setattr(routes, "_client", UnavailableClient)
+    request = routes.PreparePromptRequest(request_id="capsule-unavailable", context=_context())
+    with pytest.raises(HTTPException) as exc:
+        routes.prepare_prompt(request)
+    assert exc.value.status_code == 502
+    assert "injected Capsule outage" in exc.value.detail

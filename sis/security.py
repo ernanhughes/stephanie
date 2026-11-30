@@ -60,7 +60,9 @@ def _normalize_origin(value: str) -> str | None:
 def load_context_origins() -> tuple[str, ...]:
     """Exact loopback origins allowed to embed the Stephanie prompt panel."""
     origins=[]
-    for value in _csv_env("STEPHANIE_CONTEXT_ORIGINS", ("http://127.0.0.1:5173",)):
+    for value in _csv_env("STEPHANIE_CONTEXT_ORIGINS", (
+        "http://127.0.0.1:5173", "http://127.0.0.1:8790",
+    )):
         origin=_normalize_origin(value)
         if origin is None:
             raise RuntimeError("STEPHANIE_CONTEXT_ORIGINS must contain exact origins without paths")
@@ -360,7 +362,8 @@ class SISAuthMiddleware:
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             if embeddable:
                 response.headers["Content-Security-Policy"]="frame-ancestors 'self' " + " ".join(context_origins)
-            response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+            if path != "/stephanie":
+                response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
             response.headers.setdefault("Referrer-Policy", "same-origin")
             await response(scope, receive, send)
 
@@ -451,7 +454,8 @@ class SISAuthMiddleware:
                 ]
                 if embeddable:
                     defaults.append((b"content-security-policy", ("frame-ancestors 'self' " + " ".join(context_origins)).encode("latin1")))
-                defaults.append((b"x-frame-options", b"SAMEORIGIN"))
+                if path != "/stephanie":
+                    defaults.append((b"x-frame-options", b"SAMEORIGIN"))
                 if not path.startswith("/static/"):
                     defaults.append((b"cache-control", b"no-store"))
                 if request.url.scheme == "https":

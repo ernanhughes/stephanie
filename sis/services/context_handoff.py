@@ -28,6 +28,7 @@ class StephanieContextHandoff(BaseModel):
     document_type: str | None = Field(default=None, max_length=80)
     content_fingerprint: str | None = Field(default=None, max_length=80)
     document_context: dict | None = None
+    selected_operation: Literal["chapter.metadata.generate", "chapter.research.discover"] | None = None
     document_state: Literal["saved", "unsaved", "not_applicable"] = "not_applicable"
     requested_mode: Literal["generate_prompt", "chat", "process", "inspect"] = "generate_prompt"
     observed_at: datetime | None = None
