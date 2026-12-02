@@ -47,10 +47,19 @@ dashboard:
   limit: 50   # how many recent insights to show
 
 # API service (FastAPI/uvicorn)
+# Ports are clearly configurable from the environment:
+#   SIS_HOST (default 127.0.0.1) + SIS_PORT (default 9000) -> main SIS app
+#   SIS_PROMPT_HOST + SIS_PROMPT_PORT (default 9001) -> isolated prompt host
 api:
-  host: "0.0.0.0"
-  port: 8000
+  host: '${oc.env:SIS_HOST,127.0.0.1}'
+  port: '${oc.env:SIS_PORT,9000}'
   reload: true
+
+# Isolated prompt-only host (sis/prompt_host.py, no DB/chat/worker)
+# SIS_PROMPT_HOST defaults to SIS_HOST at runtime (see sis/prompt_host.py).
+prompt_host:
+  host: '${oc.env:SIS_PROMPT_HOST,127.0.0.1}'
+  port: '${oc.env:SIS_PROMPT_PORT,9001}'
 
 # Database tables (logical mapping for SIS views)
 database:

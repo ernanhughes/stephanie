@@ -114,14 +114,19 @@ services:
       <<: *db-environment
       STEPHANIE_OLLAMA_URL: http://ollama:11434
       STEPHANIE_SEARXNG_URL: http://searxng:8080
+      # Ports are clearly configurable from the environment:
+      #   SIS_PORT (default 9000) -> main SIS app (container port = same value)
+      #   SIS_PROMPT_PORT (default 9001) -> isolated prompt-only host
       SIS_HOST: 0.0.0.0
-      SIS_PORT: "8000"
+      SIS_PORT: "${SIS_PORT:-9000}"
+      SIS_PROMPT_PORT: "${SIS_PROMPT_PORT:-9001}"
       SIS_AUTH_USERNAME: ${SIS_AUTH_USERNAME:-stephanie}
       SIS_AUTH_DISABLED: ${SIS_AUTH_DISABLED:-false}
       SIS_ALLOW_INSECURE_AUTH: ${SIS_ALLOW_INSECURE_AUTH:-false}
       SIS_COOKIE_SECURE: ${SIS_COOKIE_SECURE:-false}
     ports:
-      - "${SIS_BIND:-127.0.0.1}:${SIS_PORT:-8000}:8000"
+      - "${SIS_BIND:-127.0.0.1}:${SIS_PORT:-9000}:${SIS_PORT:-9000}"
+      - "${SIS_BIND:-127.0.0.1}:${SIS_PROMPT_PORT:-9001}:${SIS_PROMPT_PORT:-9001}"
     volumes:
       - ./logs:/app/logs
       - ./outputs:/app/outputs

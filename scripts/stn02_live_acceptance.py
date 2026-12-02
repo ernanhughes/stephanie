@@ -94,9 +94,12 @@ def main() -> int:
     os.environ["SIS_AUTH_PASSWORD_HASH"] = hash_password(ephemeral_password)
     os.environ["SIS_SESSION_SECRET"] = secrets.token_urlsafe(48)
     # TestClient uses the same loopback host/origin that the local SIS entrypoint allows.
+    # Ports are env-configurable (SIS_PORT default 9000); this acceptance client
+    # tracks the configured port instead of a hardcoded 8000.
+    _accept_port = os.environ.get("SIS_PORT", "9000")
     os.environ["SIS_ALLOWED_HOSTS"] = "localhost,127.0.0.1,::1"
     os.environ["SIS_ALLOWED_ORIGINS"] = (
-        "http://localhost:8000,http://127.0.0.1:8000,http://[::1]:8000"
+        f"http://localhost:{_accept_port},http://127.0.0.1:{_accept_port},http://[::1]:{_accept_port}"
     )
     os.environ["SIS_COOKIE_SECURE"] = "false"
 
@@ -111,7 +114,7 @@ def main() -> int:
     # verification before a real network-served app can enable chat.
     app.state.cfg.chat_runtime.readiness.model_verified = True
     app.state.cfg.chat_runtime.readiness.live_persistence_verified = True
-    base_url = "http://127.0.0.1:8000"
+    base_url = f"http://127.0.0.1:{_accept_port}"
     origin = base_url
     title = f"STN02 real model acceptance {uuid4()}"
     request_id = uuid4().hex

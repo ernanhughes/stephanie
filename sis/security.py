@@ -113,8 +113,19 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def load_auth_settings() -> AuthSettings:
-    port = os.environ.get("SIS_PORT", "8000")
+def load_auth_settings(port_env: str = "SIS_PORT", default_port: str = "9000",
+                        host_env: str = "SIS_HOST") -> AuthSettings:
+    """Load SIS auth settings.
+
+    Ports are clearly configurable from the environment:
+      - main SIS app: SIS_PORT (default 9000)
+      - isolated prompt host: SIS_PROMPT_PORT (default 9001)
+    Pass port_env="SIS_PROMPT_PORT" / host_env="SIS_PROMPT_HOST" for the
+    prompt host so default allowed-origins track its own port.
+    """
+    port = os.environ.get(port_env, default_port)
+    # Prompt-host host var falls back to the main SIS host, then loopback.
+    raw_bind_host = os.environ.get(host_env, os.environ.get("SIS_HOST", "127.0.0.1"))
     defaults_hosts = ("localhost", "127.0.0.1", "::1")
     hosts = tuple(_normalize_host(item) for item in _csv_env("SIS_ALLOWED_HOSTS", defaults_hosts))
     default_origins = (
@@ -130,7 +141,7 @@ def load_auth_settings() -> AuthSettings:
     secret = os.environ.get("SIS_SESSION_SECRET", "").encode("utf-8")
     disabled = _env_flag("SIS_AUTH_DISABLED")
     allow_insecure_remote = _env_flag("SIS_ALLOW_INSECURE_AUTH")
-    bind_host = _normalize_host(os.environ.get("SIS_HOST", "127.0.0.1"))
+    bind_host = _normalize_host(raw_bind_host)
     if disabled and bind_host not in LOOPBACK_HOSTS and not allow_insecure_remote:
         raise RuntimeError(
             "SIS_AUTH_DISABLED is set but SIS_HOST is not a loopback address "

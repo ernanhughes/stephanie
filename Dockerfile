@@ -45,8 +45,10 @@ RUN python -m pip install -r requirements_docker.txt
 COPY . .
 RUN python -m pip install -e . --no-deps
 
-# SIS listens here (see config/sis.yaml and docker-compose.yml).
-EXPOSE 8000
+# SIS listens here (see config/sis.yaml, docker-compose.yml).
+# Ports are env-configurable: SIS_PORT (default 9000) for the main app,
+# SIS_PROMPT_PORT (default 9001) for the isolated prompt host.
+EXPOSE 9000 9001
 
 # Default process: the SIS web application. Override for pipelines, e.g.
 #   docker compose run --rm app python -m stephanie.main goal.goal_text="..."

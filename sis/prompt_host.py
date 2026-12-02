@@ -3,6 +3,11 @@
 This host mounts the existing authenticated Stephanie prompt UI and route only.
 It deliberately does not initialize MemoryTool, chat, Worker, or database state,
 so local interface acceptance can run without activating those services.
+
+Ports (clearly configurable from the environment):
+  SIS_PROMPT_HOST (default: value of SIS_HOST, else 127.0.0.1)
+  SIS_PROMPT_PORT (default: 9001)
+Main SIS app uses SIS_HOST (default 127.0.0.1) + SIS_PORT (default 9000).
 """
 from __future__ import annotations
 
@@ -24,7 +29,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def create_prompt_host() -> FastAPI:
     app = FastAPI(title="Stephanie Prompt Handoff", docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.auth_settings = load_auth_settings()
+    app.state.auth_settings = load_auth_settings(
+        port_env="SIS_PROMPT_PORT", default_port="9001", host_env="SIS_PROMPT_HOST"
+    )
     app.state.auth_sessions = SessionStore(app.state.auth_settings)
     app.state.templates = SISTemplates(directory=str(ROOT / "sis" / "templates"))
     app.state.cfg = {"chat_runtime": {"enabled": False}}
@@ -63,5 +70,9 @@ app = create_prompt_host()
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=os.environ.get("SIS_HOST", "127.0.0.1"),
-                port=int(os.environ.get("SIS_PORT", "8766")), reload=False)
+    # Main SIS app: SIS_HOST (default 127.0.0.1) + SIS_PORT (default 9000).
+    # Isolated prompt-only host uses SIS_PROMPT_HOST (default SIS_HOST) +
+    # SIS_PROMPT_PORT (default 9001).
+    _prompt_host = os.environ.get("SIS_PROMPT_HOST", os.environ.get("SIS_HOST", "127.0.0.1"))
+    _prompt_port = int(os.environ.get("SIS_PROMPT_PORT", "9001"))
+    uvicorn.run(app, host=_prompt_host, port=_prompt_port, reload=False)

@@ -14,7 +14,7 @@ SearXNG container and nothing else.
 
 | Service | Image | Purpose | Default bind | Config |
 |---|---|---|---|---|
-| `app` | built from `Dockerfile` | Stephanie engine + SIS web app | `127.0.0.1:8000` | `config/sis.yaml`, `config/config.yaml` |
+| `app` | built from `Dockerfile` | Stephanie engine + SIS web app | `127.0.0.1:9000` (+ `127.0.0.1:9001` prompt host) | `config/sis.yaml`, `config/config.yaml` |
 | `db` | `pgvector/pgvector:pg16` | PostgreSQL + `pgvector` for MemoryTool | `127.0.0.1:5432` | `config/db/postgres.yaml` |
 | `db-init` | `pgvector/pgvector:pg16` | One-shot schema loader (`schema_raw.sql`) | — | — |
 | `searxng` | `searxng/searxng:latest` | Web-search backend | `127.0.0.1:8080` | `web_search` node |
@@ -57,7 +57,7 @@ docker compose --env-file .env.docker exec ollama ollama pull mxbai-embed-large
 docker compose --env-file .env.docker logs -f app
 ```
 
-Open `http://localhost:8000` and sign in with `SIS_AUTH_USERNAME` and the
+Open `http://localhost:9000` and sign in with `SIS_AUTH_USERNAME` and the
 password whose hash you put in `SIS_AUTH_PASSWORD_HASH`.
 
 Generate the two SIS secrets (recommended — writes `.env.sis` with the escaping
@@ -108,7 +108,8 @@ Hydra config, so no values are hardcoded:
 | `STEPHANIE_DB_HOST` / `_PORT` / `_NAME` / `_USER` / `_PASSWORD` | app, db-init | `db.*` (`config/db/postgres.yaml`) |
 | `STEPHANIE_OLLAMA_URL` | app | `chat_runtime.model.api_base`, `embeddings.endpoint` |
 | `STEPHANIE_SEARXNG_URL` | app | `web_search.instance_url` |
-| `SIS_HOST` / `SIS_PORT` | app | SIS bind address |
+| `SIS_HOST` / `SIS_PORT` | app | SIS bind address (main app, default `127.0.0.1:9000`) |
+| `SIS_PROMPT_HOST` / `SIS_PROMPT_PORT` | app | Isolated prompt-host bind address (default `127.0.0.1:9001`) |
 | `SIS_AUTH_USERNAME` / `SIS_COOKIE_SECURE` | app | SIS authentication (`.env.docker`) |
 | `SIS_AUTH_PASSWORD_HASH` / `SIS_SESSION_SECRET` | app | SIS credentials (`.env.sis`; double every `$` as `$$`) |
 
