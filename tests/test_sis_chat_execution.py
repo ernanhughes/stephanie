@@ -577,8 +577,33 @@ def test_sis_chat_creates_conversation_in_existing_store():
     }
 
 
+def test_conversation_budget_limit_can_be_set_and_cleared():
+    app = make_app()
+    app.state.cfg["chat_runtime"]["worker_chat"] = {
+        "enabled": True,
+        "model_route": "private-test",
+    }
+    with TestClient(app) as client:
+        configured = client.put(
+            "/chats/17/preferences",
+            json={"conversation_budget_ceiling_usd": 0.25},
+        )
+        cleared = client.put(
+            "/chats/17/preferences",
+            json={"conversation_budget_ceiling_usd": None},
+        )
+
+    assert configured.status_code == 200
+    assert configured.json()["preferences"]["conversation_budget_ceiling_usd"] == 0.25
+    assert cleared.status_code == 200
+    assert cleared.json()["preferences"]["conversation_budget_ceiling_usd"] is None
+
+
 def test_persistent_chat_executor_uses_worker_and_restores_artifact_context():
     app = make_app()
+    app.state.memory.chats.conversation.meta = {
+        "sis_chat_preferences": {"conversation_budget_ceiling_usd": 0.25}
+    }
     app.state.cfg["chat_runtime"]["worker_chat"] = {
         "enabled": True,
         "model_route": "private-test",
@@ -589,10 +614,11 @@ def test_persistent_chat_executor_uses_worker_and_restores_artifact_context():
             self.turns = []
 
         async def execute_turn(self, *, messages, conversation_id, turn_request_id, artifact_context=None,
-                               current_user_text=None):
+                               current_user_text=None, conversation_budget_ceiling_usd=None):
             self.turns.append({"messages": messages, "conversation_id": conversation_id,
                                "turn_request_id": turn_request_id, "artifact_context": artifact_context,
-                               "current_user_text": current_user_text})
+                               "current_user_text": current_user_text,
+                               "conversation_budget_ceiling_usd": conversation_budget_ceiling_usd})
             return {"text": f"Worker answer {len(self.turns)}", "provider": "worker",
                     "model_name": "deepseek-v4.1-flash", "runtime": "worker-chat",
                     "worker_route": "private-test", "worker_request_ids": [f"wrq_{len(self.turns):032x}"],
@@ -619,6 +645,7 @@ def test_persistent_chat_executor_uses_worker_and_restores_artifact_context():
         "artifact_state": "current_passages_observed",
     }
     assert worker.turns[1]["current_user_text"] == "Explain that more simply"
+    assert worker.turns[0]["conversation_budget_ceiling_usd"] == 0.25
     assert app.state.container.llm.messages is None
     assistant_messages = [message for message in app.state.memory.chats.messages
                           if message.role == "assistant" and message.text.startswith("Worker answer")]

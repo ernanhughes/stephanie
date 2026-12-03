@@ -130,6 +130,12 @@ def test_worker_tool_manifest_is_scoped_to_user_intent(tmp_path):
     ]
 
     read_names = {item["name"] for item in service._tool_manifest("Explain the temperature passage")}
+    registered_book_names = {
+        item["name"]
+        for item in service._tool_manifest(
+            "Use the registered-books capability to list registered book titles."
+        )
+    }
     edit_names = {item["name"] for item in service._tool_manifest("Improve this paragraph with alternatives")}
     save_names = {item["name"] for item in service._tool_manifest("Save the first alternative and open in Mission Control")}
 
@@ -139,6 +145,7 @@ def test_worker_tool_manifest_is_scoped_to_user_intent(tmp_path):
                  "mission_retain_pending_review_studio_proposal"} & read_names)
     assert {"mission_generate_review_studio_alternatives", "mission_critique_review_studio_candidate"} <= edit_names
     assert "mission_retain_pending_review_studio_proposal" in save_names
+    assert "mission_list_registered_books" in registered_book_names
 
 
 def test_maximal_artifact_locator_stays_inside_worker_objective_bound(tmp_path):
@@ -188,18 +195,39 @@ def test_tool_result_is_continued_and_traced(tmp_path):
         {"id": "resolve-1", "name": "mission_resolve_registered_book", "arguments": {"query": "Book A"}},
     ]
     service, client, registry, _budget = build_service(tmp_path, [response("tools", calls=tool_calls),
-        response("tools", calls=[{"id": "books-2", "name": "mission_list_registered_books", "arguments": {}}]),
-        response("answer", "Book A is registered.")])
-    service.config["allowed_tools"] = ["mission_list_registered_books", "mission_resolve_registered_book"]
+        response("tools", calls=[{"id": "resolve-2", "name": "mission_resolve_registered_book",
+                                   "arguments": {"query": "Book A by title"}}]),
+        response("answer", "Book A has 50 chapters.")])
+    service.config["allowed_tools"] = ["mission_list_registered_books", "mission_resolve_registered_book",
+                                       "mission_list_book_chapters"]
     result = asyncio.run(service.execute_turn(messages=[{"role": "user", "content": "Which books?"}],
         conversation_id=4, turn_request_id="t2"))
-    assert result["text"] == "Book A is registered."
+    assert result["text"] == "Book A has 50 chapters."
     assert len(registry.calls) == 3
     assert len(client.requests) == 3
     assert "Book A" in client.requests[1]["objective"]
-    assert "project_id" in client.requests[2]["objective"]
+    assert "Book A by title" in client.requests[2]["objective"]
     assert [item["authorization"] for item in result["tool_trace"]] == ["executed"] * 3
     assert result["tool_trace"][0]["result_sha256"]
+
+
+def test_repeated_equivalent_tool_call_reuses_result_and_stops_costly_loop(tmp_path):
+    first = {"id": "books-1", "name": "mission_list_registered_books", "arguments": {}}
+    repeated = {"id": "books-2", "name": "mission_list_registered_books", "arguments": {}}
+    service, client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[first]),
+        response("tools", calls=[repeated]),
+        response("tools", calls=[{"id": "books-3", "name": "mission_list_registered_books", "arguments": {}}]),
+    ])
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Use the registered-books capability to list registered books."}],
+        conversation_id=4, turn_request_id="repeated-tool-turn",
+    ))
+
+    assert result["text"] == "Registered books:\n- Book A"
+    assert len(client.requests) == 2
+    assert registry.calls == [("mission_list_registered_books", {})]
+    assert [item["authorization"] for item in result["tool_trace"]] == ["executed", "reused_verified_result"]
 
 
 def test_tool_request_may_include_model_explanation_text(tmp_path):
@@ -213,6 +241,30 @@ def test_tool_request_may_include_model_explanation_text(tmp_path):
     assert result["text"] == "Book A is registered."
     assert registry.calls == [("mission_list_registered_books", {})]
     assert "Book A" in client.requests[1]["objective"]
+
+
+def test_medium_tool_result_stays_complete_for_continuation(tmp_path):
+    tool_call = {"id": "books-medium", "name": "mission_list_registered_books", "arguments": {}}
+    service, client, _registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[tool_call]),
+        response("answer", "I have the full registry."),
+    ])
+    service.config["allowed_tools"] = ["mission_list_registered_books"]
+    last_title = "FINAL-REGISTERED-BOOK-TITLE"
+
+    async def medium_result(_name, _args):
+        return {"books": [{"title": f"Book {i} " + "x" * 80} for i in range(18)] + [{"title": last_title}],
+                "count": 19}
+
+    service.tool_registry.call = medium_result
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "List registered books"}],
+        conversation_id=4, turn_request_id="medium-tool-result",
+    ))
+
+    assert result["text"] == "I have the full registry."
+    assert last_title in client.requests[1]["objective"]
+    assert "tool result excerpt" not in client.requests[1]["objective"]
 
 
 def test_large_tool_result_is_compacted_for_continuation_without_losing_current_request(tmp_path):

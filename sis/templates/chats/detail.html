@@ -14,8 +14,21 @@
       <div class="small mt-2" role="status">
         Configured model: <code>{{ chat_status.model_name or 'not configured' }}</code>
         <span class="text-muted">· {{ chat_status.message }}</span>
-        {% if chat_status.external_routes %}
-          <div class="text-muted mt-1">Approved external model choices: {% for route in chat_status.external_routes %}<code>{{ route.name }}</code> ({{ route.economic_tier }}){% if not loop.last %}, {% endif %}{% endfor %}. Private, unknown, and Mission project context use the local fallback; local response quality is not qualified.</div>
+        {% if chat_status.worker_enabled %}
+          <div class="text-muted mt-1">Private Worker is the configured inference route. Worker preflight runs before each call; this profile has no local model fallback.</div>
+          {% if budget_status %}
+            <div class="text-muted mt-1">Worker usage estimate — this conversation: ${{ '%.6f'|format(budget_status.conversation_committed_and_reserved_high_usd) }}; investigation: ${{ '%.6f'|format(budget_status.committed_and_reserved_high_usd) }} of ${{ '%.2f'|format(budget_status.ceiling_usd) }}. Unknown calls remain reserved. Worker estimates are not provider invoices.</div>
+            <div class="mt-2" id="conversation-budget-control">
+              <label class="form-label small mb-1" for="conversation-budget-limit">Maximum Worker cost for this conversation ($0.02–$5.00)</label>
+              <div class="input-group input-group-sm">
+                <input id="conversation-budget-limit" class="form-control" type="number" min="0.02" max="5.00" step="0.01" value="{{ chat_preferences.conversation_budget_ceiling_usd or '' }}" placeholder="No conversation limit">
+                <button id="save-conversation-budget" class="btn btn-outline-secondary" type="button">Save limit</button>
+              </div>
+              <div class="form-text" id="conversation-budget-status">{% if chat_preferences.conversation_budget_ceiling_usd %}Conversation cap: ${{ '%.2f'|format(chat_preferences.conversation_budget_ceiling_usd) }}.{% else %}No separate conversation cap; the ${{ '%.2f'|format(budget_status.ceiling_usd) }} investigation cap remains active.{% endif %} Clear the field and save to remove the conversation cap.</div>
+            </div>
+          {% endif %}
+        {% elif chat_status.external_routes %}
+          <div class="text-muted mt-1">Approved external model choices: {% for route in chat_status.external_routes %}<code>{{ route.name }}</code> ({{ route.economic_tier }}){% if not loop.last %}, {% endif %}{% endfor %}. Turn-level privacy approval is required.</div>
         {% endif %}
       </div>
     </div>
@@ -115,7 +128,7 @@
   <form id="chat-message-form" class="card card-body shadow-sm mt-3">
     <label class="form-label" for="chat-message">Continue this conversation</label>
     <textarea id="chat-message" class="form-control" rows="3" maxlength="12000" required></textarea>
-    <div class="form-check mt-2">
+    <div class="form-check mt-2" id="external-approval-wrap" {% if chat_status.worker_enabled %}hidden{% endif %}>
       <input id="external-approved" class="form-check-input" type="checkbox">
       <label class="form-check-label" for="external-approved">I approve sending this message and eligible prior conversation messages to the selected external model.</label>
       <div class="form-text">The saved model choice does not itself authorize disclosure. Older unapproved messages are omitted from external requests.</div>
@@ -141,6 +154,10 @@
     const projectSelect = document.getElementById("mission-project-select");
     const projectStatus = document.getElementById("mission-project-status");
     const externalApproved = document.getElementById("external-approved");
+    const externalApprovalWrap = document.getElementById("external-approval-wrap");
+    const conversationBudgetInput = document.getElementById("conversation-budget-limit");
+    const conversationBudgetButton = document.getElementById("save-conversation-budget");
+    const conversationBudgetStatus = document.getElementById("conversation-budget-status");
     const projectApproved = document.getElementById("project-context-approved");
     const projectApprovalWrap = document.getElementById("project-external-approval-wrap");
     const modelSelect = document.getElementById("model-route-select");
@@ -155,19 +172,24 @@
     function selectedModel() { return modelOptions.find(x => x.id === modelSelect.value); }
     function refreshPolicyText() {
       const model = selectedModel();
-      const external = model && model.provider !== "automatic" && model.provider !== "ollama";
+      const privateWorker = model?.provider === "worker";
+      const external = model && !["automatic", "ollama", "worker"].includes(model.provider);
       const permissions = chatPreferences.external_permissions || {};
       const projectGrant = chatPreferences.sharing_grant || (chatPreferences.project_grants || []).find(g => g.project_id === projectSelect.value && g.provider === modelSelect.value);
       const grantActive = Boolean(projectGrant && projectGrant.project_id === projectSelect.value && projectGrant.provider === modelSelect.value);
       const approvedCategories = grantActive ? projectGrant.categories : (loadedProjectContext?.categories || []).filter(category => permissions[category]);
       modelStatus.textContent = !model ? "No model route is selected." :
         `${model.label} · ${model.economic_tier} · ${model.status || model.availability}. ${model.status_reason || model.reason || ""}` +
-        (external ? (grantActive
+        (privateWorker
+          ? " Private Worker receives this conversation under the configured private-data policy; there is no local model fallback."
+          : external ? (grantActive
           ? ` Persistent permission active for ${projectGrant.project_id}: ${approvedCategories.join(", ")}.`
           : projectSelect.value && !approvedCategories.length
           ? " Not approved for this project yet: enable at least one available category in Settings, then approve that project context for the turn."
           : " External inference requires turn-level approval; project categories also need category and turn approval.")
           : " Project context stays on the local model.");
+      externalApprovalWrap.hidden = !external;
+      if (!external) externalApproved.checked = false;
       projectApprovalWrap.hidden = !external || !projectSelect.value || grantActive;
       if (!external || !projectSelect.value) projectApproved.checked = false;
     }
@@ -195,6 +217,26 @@
       });
       if (!response.ok) throw new Error("Could not save this conversation's model and project selection");
     }
+    conversationBudgetButton?.addEventListener("click", async () => {
+      conversationBudgetButton.disabled = true;
+      conversationBudgetStatus.textContent = "Saving conversation limit…";
+      try {
+        const value = conversationBudgetInput.value.trim();
+        const response = await fetch("/chats/{{ conversation.id }}/preferences", {
+          method: "PUT", headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({conversation_budget_ceiling_usd: value ? Number(value) : null})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Conversation limit could not be saved");
+        conversationBudgetStatus.textContent = value
+          ? `Conversation cap: $${Number(value).toFixed(2)}. The ${{ '%.2f'|format(budget_status.ceiling_usd) }} investigation cap remains active.`
+          : `Conversation cap removed. The ${{ '%.2f'|format(budget_status.ceiling_usd) }} investigation cap remains active.`;
+      } catch (err) {
+        conversationBudgetStatus.textContent = err.message;
+      } finally {
+        conversationBudgetButton.disabled = false;
+      }
+    });
     function renderContext(context) {
       loadedProjectContext = context;
       const project = context.project || {};

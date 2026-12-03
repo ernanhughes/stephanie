@@ -356,6 +356,7 @@ class SISAuthMiddleware:
         request = Request(scope, receive=receive)
         settings: AuthSettings = scope.get("app").state.auth_settings
         sessions: SessionStore = scope.get("app").state.auth_sessions
+        scope.setdefault("state", {})["auth_disabled"] = bool(settings.disabled)
         try:
             host = request.url.hostname
         except ValueError:

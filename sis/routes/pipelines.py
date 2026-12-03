@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 import logging
 from sis.utils.data_utils import get_run_config
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -14,18 +14,8 @@ logger = logging.getLogger(__name__)
 
 @router.get("/", response_class=HTMLResponse)
 def list_pipelines(request: Request):
-    memory = request.app.state.memory
-    templates = request.app.state.templates
-
-    logger.info("Fetching pipeline runs for listing")
-
-    # Use MemoryTool accessor
-    runs = memory.pipeline_runs.list_runs_with_stages(limit=50)
-
-    return templates.TemplateResponse(
-        "pipelines.html",
-        {"request": request, "runs": runs, "active_page": "pipelines"},
-    )
+    """Send users to Stephanie's supported conversational entry point."""
+    return RedirectResponse(url="/chats", status_code=303)
 
 
 @router.get("/pipeline/{pipeline_id}", response_class=HTMLResponse)

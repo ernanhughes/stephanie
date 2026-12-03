@@ -46,6 +46,7 @@ router = APIRouter()
 
 class ConversationCreateRequest(BaseModel):
     title: str = Field(default="New conversation", max_length=200)
+    conversation_budget_ceiling_usd: Optional[float] = Field(default=None, ge=0.02, le=5.0)
 
 
 class ChatMessageRequest(BaseModel):
@@ -67,6 +68,7 @@ class ChatPreferencesRequest(BaseModel):
 class ConversationPreferencesRequest(BaseModel):
     model_route: Optional[str] = Field(default=None, max_length=180)
     mission_project_id: Optional[str] = Field(default=None, max_length=120)
+    conversation_budget_ceiling_usd: Optional[float] = Field(default=None, ge=0.02, le=5.0)
 
 
 class ProjectGrantRequest(BaseModel):
@@ -326,6 +328,7 @@ def _chat_readiness(request: Request) -> dict:
         "database_ready": database_ready,
         "model_configured": model_configured,
         "model_verified": model_verified,
+        "worker_enabled": worker_enabled,
         "persistence_verified": persistence_verified,
         "enabled": ready,
         "model_name": f"worker/{worker_chat.get('model_route')}" if worker_enabled else model.get("name"),
@@ -506,7 +509,8 @@ async def create_chat(
     initial_route = f"worker/{worker_chat['model_route']}" if worker_chat.get("enabled") and worker_chat.get("model_route") else current_preferences["preferred_model"]
     request.app.state.memory.chats.update_sis_chat_preferences(
         conversation.id,
-        {"model_route": initial_route, "mission_project_id": None},
+        {"model_route": initial_route, "mission_project_id": None,
+         "conversation_budget_ceiling_usd": payload.conversation_budget_ceiling_usd},
     )
     return {"conversation": conversation.to_dict(), "request_id": request_id}
 
@@ -563,10 +567,17 @@ async def send_chat_message(
     except ChatServiceUnavailable as exc:
         raise HTTPException(status_code=503, detail="Stephanie's LLM service is unavailable") from exc
     except ChatInferenceFailed as exc:
+        budget_limited = exc.evidence.get("state") in {
+            "conversation_budget_exhausted", "investigation_budget_exhausted"
+        }
         raise HTTPException(
-            status_code=502,
+            status_code=429 if budget_limited else 502,
             detail={
-                "message": "Assistant response failed; your user message remains saved and can be retried with the same Idempotency-Key.",
+                "message": (
+                    "The configured Worker budget limit blocks another model call. Adjust or clear the conversation limit, or begin a new conversation. Your message remains saved."
+                    if budget_limited else
+                    "Assistant response failed; your user message remains saved and can be retried with the same Idempotency-Key."
+                ),
                 "request_id": request_id,
                 "failure_evidence": exc.evidence,
             },
@@ -709,6 +720,8 @@ async def update_conversation_preferences(request: Request, chat_id: int, payloa
         if payload.mission_project_id and not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", payload.mission_project_id):
             raise HTTPException(status_code=422, detail="Invalid Mission project identifier")
         values["mission_project_id"] = payload.mission_project_id or None
+    if "conversation_budget_ceiling_usd" in payload.model_fields_set:
+        values["conversation_budget_ceiling_usd"] = payload.conversation_budget_ceiling_usd
     updated = request.app.state.memory.chats.update_sis_chat_preferences(chat_id, values)
     return {"conversation_id": conversation.id, "preferences": (updated.meta or {}).get("sis_chat_preferences", {})}
 
@@ -1122,6 +1135,14 @@ async def chat_detail(request: Request, chat_id: int):
             "chat_status": chat_status,
             "chat_preferences": {**global_preferences, **conversation_preferences},
             "model_options": await asyncio.to_thread(_model_options, request),
+            "budget_status": (
+                request.app.state.worker_chat.budget.snapshot(
+                    conversation_id=chat_id,
+                    conversation_ceiling_usd=conversation_preferences.get("conversation_budget_ceiling_usd"),
+                )
+                if (chat_status.get("worker_enabled") and getattr(request.app.state, "worker_chat", None))
+                else None
+            ),
             "worker_status": worker_status,
             "worker_executions": worker_executions,
             "experience_learning_enabled": bool((request.app.state.cfg.get("experience_learning", {}) or {}).get("enabled", False)),

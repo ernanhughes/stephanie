@@ -424,6 +424,7 @@ class ConversationExecutionService:
                         turn_request_id=request_id,
                         artifact_context=artifact_context,
                         current_user_text=text,
+                        conversation_budget_ceiling_usd=conversation_preferences.get("conversation_budget_ceiling_usd"),
                     )
                 elif hasattr(llm, "achat"):
                     if project_question and project_context is None and mission_error:

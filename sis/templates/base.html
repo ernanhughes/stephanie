@@ -63,17 +63,14 @@ if (!globalThis) {
 <body>
   <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
     <div class="container-fluid">
-      <a class="navbar-brand" href="/">SIS</a>
-      <div class="collapse navbar-collapse"> If you saw me Rice
+      <a class="navbar-brand" href="/chats">Stephanie</a>
+      <div class="collapse navbar-collapse">
         <ul class="navbar-nav me-auto mb-2 mb-lg-0">
           <li class="nav-item">
-            <a class="nav-link {% if active_page == 'pipelines' %}active{% endif %}" href="/">🔧 Pipelines</a>
+            <a class="nav-link {% if active_page == 'chats' %}active{% endif %}" href="/chats">💭 Chats</a>
           </li>
           <li class="nav-item">
             <a class="nav-link {% if active_page == 'models' %}active{% endif %}" href="/models">🤖 Models</a>
-          </li>
-          <li class="nav-item">
-            <a class="nav-link {% if active_page == 'chats' %}active{% endif %}" href="/chats">💭 Chats</a>
           </li>
           <li class="nav-item">
             <a class="nav-link {% if active_page == 'stephanie' %}active{% endif %}" href="/stephanie">✨ Stephanie</a>
@@ -109,7 +106,7 @@ if (!globalThis) {
             <a class="nav-link {% if active_page == 'status' %}active{% endif %}" href="/status">❤️ Health</a>
           </li>
         </ul>
-        {% if request.state.username|default('') %}
+        {% if request.state.username|default('') and not (request.state.auth_disabled|default(false)) %}
         <div class="d-flex align-items-center gap-2 text-light">
           <span class="small">{{ request.state.username }}</span>
           <form method="post" action="/logout" class="m-0">

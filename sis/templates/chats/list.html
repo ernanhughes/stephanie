@@ -26,10 +26,16 @@
       <input id="new-chat-title" class="form-control" maxlength="200" placeholder="Conversation title">
       <button id="new-chat-submit" class="btn btn-success" type="submit">{{ 'New chat' if chat_status.enabled else 'New task conversation' }}</button>
     </div>
+    {% if chat_status.worker_enabled %}
+    <label class="form-label mt-2" for="new-chat-budget">Maximum Worker cost for this conversation (optional, $0.02–$5.00)</label>
+    <input id="new-chat-budget" class="form-control" type="number" min="0.02" max="5.00" step="0.01" placeholder="Blank uses the $5 investigation limit">
+    <div class="form-text">You can clear a conversation limit later. The investigation-wide $5 cap always remains active.</div>
+    {% endif %}
     <div id="new-chat-error" class="text-danger small mt-2" role="status"></div>
   </form>
   <script>
     const titleInput = document.getElementById("new-chat-title");
+    const budgetInput = document.getElementById("new-chat-budget");
     let createRequestId = crypto.randomUUID();
     let creating = false;
     titleInput.addEventListener("input", () => {
@@ -47,7 +53,10 @@
         const response = await fetch("/chats", {
           method: "POST",
           headers: {"Content-Type": "application/json", "Idempotency-Key": createRequestId},
-          body: JSON.stringify({title: titleInput.value})
+          body: JSON.stringify({
+            title: titleInput.value,
+            conversation_budget_ceiling_usd: budgetInput?.value ? Number(budgetInput.value) : null
+          })
         });
         const data = await response.json();
         if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Could not create conversation");
