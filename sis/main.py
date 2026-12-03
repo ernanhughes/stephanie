@@ -12,7 +12,7 @@ from stephanie.core.logging.json_logger import JSONLogger
 from stephanie.memory.memory_tool import MemoryTool
 from sis.routes import arena, db, nexus, pipelines, models, logs, plan_traces, documents, mars, learning
 from sis.routes import casebooks as casebooks_routes
-from sis.routes import chats, cards
+from sis.routes import chats, cards, mission_tools
 from sis.routes import explore_ui
 from sis.routes import overnight_ui
 from sis.routes import ssp
@@ -29,10 +29,14 @@ from sis.services.chat_execution import ConversationExecutionService
 from sis.services.worker_execution import WorkerExecutionService
 from stephanie.services.execution_experience import ExecutionExperienceService
 from stephanie.services.stn06_experiment import Stn06ExperimentService
+from stephanie.services.tool_registry_service import ToolRegistryService
+from stephanie.tools.mission_books import configure_mission_context
+from sis.services.worker_chat import WorkerChatService
 from psycopg2 import OperationalError as PostgresOperationalError
 
 from hydra import initialize, compose
 from dotenv import load_dotenv
+from omegaconf import OmegaConf
 
 def load_sis_cfg(overrides: list[str] | None = None):
     config_name = os.environ.get("SIS_CONFIG_NAME", "sis")
@@ -95,6 +99,20 @@ app.state.chat_execution = ConversationExecutionService(
     cfg=app.state.cfg,
     logger=app.state.logger,
 )
+mission_context_cfg = OmegaConf.to_container(app.state.cfg.get("mission_context", {}), resolve=True)
+configure_mission_context(mission_context_cfg if isinstance(mission_context_cfg, dict) else {})
+app.state.tool_registry = ToolRegistryService(packages=[], service_facts={
+    "mission": {"is_healthy": bool((mission_context_cfg or {}).get("enabled", False)), "status": "healthy" if (mission_context_cfg or {}).get("enabled", False) else "unavailable"}
+})
+app.state.tool_registry.initialize()
+worker_chat_cfg = OmegaConf.to_container(
+    (app.state.cfg.get("chat_runtime", {}) or {}).get("worker_chat", {}), resolve=True
+)
+app.state.worker_chat = WorkerChatService(
+    config=worker_chat_cfg if isinstance(worker_chat_cfg, dict) else {},
+    tool_registry=app.state.tool_registry,
+)
+app.state.chat_execution.worker_chat = app.state.worker_chat
 
 # Optional Writer runtime discovery. Read-only; execution stays gated.
 def _build_writer_bridge():
@@ -196,6 +214,7 @@ app.include_router(documents.router)
 app.include_router(mars.router)
 app.include_router(casebooks_routes.router)
 app.include_router(chats.router)
+app.include_router(mission_tools.router)
 app.include_router(arena.router)
 app.include_router(cards.router)
 app.include_router(learning.router)

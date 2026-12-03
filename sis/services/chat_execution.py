@@ -105,7 +105,7 @@ class ConversationLocks:
 
 
 class ConversationExecutionService:
-    def __init__(self, *, memory, container, cfg, logger=None, locks=None):
+    def __init__(self, *, memory, container, cfg, logger=None, locks=None, worker_chat=None):
         self.memory = memory
         self.container = container
         self.cfg = cfg
@@ -114,6 +114,7 @@ class ConversationExecutionService:
         self.mission_context = MissionProjectContext(mission_cfg)
         self.logger = logger or logging.getLogger(__name__)
         self.locks = locks or ConversationLocks()
+        self.worker_chat = worker_chat
         self._active_guard = asyncio.Lock()
         self._active: dict[tuple[int, str], asyncio.Task] = {}
         self._cancelled: set[tuple[int, str]] = set()
@@ -168,12 +169,22 @@ class ConversationExecutionService:
 
             conversation_preferences = (conversation.meta or {}).get("sis_chat_preferences", {})
             stored_route = conversation_preferences.get("model_route")
-            model_route = model_route or stored_route or global_preferences["preferred_model"]
+            explicit_model_route = model_route
+            worker_chat_settings = settings.get("worker_chat", {}) or {}
+            worker_chat_enabled = bool(worker_chat_settings.get("enabled", False))
+            worker_route = str(worker_chat_settings.get("model_route") or "")
+            if worker_chat_enabled:
+                allowed_worker_route = f"worker/{worker_route}"
+                if explicit_model_route and explicit_model_route not in {allowed_worker_route, worker_route}:
+                    raise ValueError("This chat profile accepts only its configured private Worker route")
+                model_route = allowed_worker_route
+            else:
+                model_route = model_route or stored_route or global_preferences["preferred_model"]
             configured_routes = {
                 f"{route.get('provider', settings.get('routing', {}).get('provider', 'unknown'))}/{route.get('model', '')}"
                 for route in (settings.get("routing", {}).get("routes", []) or [])
             }
-            if not (model_route == "automatic" or model_route.startswith("local/") or model_route in configured_routes):
+            if not worker_chat_enabled and not (model_route == "automatic" or model_route.startswith("local/") or model_route in configured_routes):
                 if not stored_route and not model_route:
                     configured_model = str((settings.get("model", {}) or {}).get("name") or "")
                     model_route = f"local/{configured_model}" if configured_model.startswith("ollama/") else "automatic"
@@ -191,7 +202,8 @@ class ConversationExecutionService:
                 prior_meta = prior_user.meta or {}
                 external_approved = bool(prior_meta.get("external_approved", prior_meta.get("data_class") == "approved_external"))
                 mission_project_id = prior_meta.get("mission_project_id")
-                model_route = prior_meta.get("requested_model") or model_route
+                if not worker_chat_enabled:
+                    model_route = prior_meta.get("requested_model") or model_route
                 project_context_approved = bool(prior_meta.get("project_context_approved"))
             prior_answer = store.get_message_by_request_id(
                 conversation_id, request_id, role="assistant"
@@ -227,14 +239,19 @@ class ConversationExecutionService:
                 if age_seconds < retry_after:
                     raise ConversationBusy("This request is already being processed")
 
-            try:
-                llm = self.container.get("llm")
-            except Exception as exc:
-                self.logger.log(
-                    "SISChatServiceUnavailable",
-                    {"conversation_id": conversation_id, "error_type": type(exc).__name__},
-                )
-                raise ChatServiceUnavailable() from exc
+            if worker_chat_enabled:
+                llm = None
+                if self.worker_chat is None:
+                    raise ChatServiceUnavailable("The configured Worker chat adapter is unavailable")
+            else:
+                try:
+                    llm = self.container.get("llm")
+                except Exception as exc:
+                    self.logger.log(
+                        "SISChatServiceUnavailable",
+                        {"conversation_id": conversation_id, "error_type": type(exc).__name__},
+                    )
+                    raise ChatServiceUnavailable() from exc
 
             history = store.get_messages_before(
                 conversation_id,
@@ -279,8 +296,9 @@ class ConversationExecutionService:
             # that route and those categories; all other external turns still ask.
             if scoped_grant_active:
                 external_approved = True
+            model_is_worker = worker_chat_enabled and model_route == f"worker/{worker_route}"
             model_is_local = str(model_route).startswith("local/")
-            model_is_external = model_route not in {"automatic", ""} and not model_is_local
+            model_is_external = model_route not in {"automatic", ""} and not model_is_local and not model_is_worker
             external_context_requested = bool(external_approved and (not project_context or project_external_approved))
             effective_history = history
             if (model_is_external or (model_route == "automatic" and external_context_requested)) and external_approved:
@@ -391,7 +409,23 @@ class ConversationExecutionService:
                 self._cancelled.discard(active_key)
                 self._active[active_key] = current_task
             try:
-                if hasattr(llm, "achat"):
+                if model_is_worker:
+                    artifact_context = conversation_preferences.get("worker_artifact_context")
+                    if not artifact_context:
+                        artifact_context = next((
+                            (item.meta or {}).get("worker_artifact_context")
+                            for item in reversed(history)
+                            if getattr(item, "role", None) == "assistant"
+                            and isinstance((item.meta or {}).get("worker_artifact_context"), dict)
+                        ), None)
+                    result = await self.worker_chat.execute_turn(
+                        messages=messages,
+                        conversation_id=conversation_id,
+                        turn_request_id=request_id,
+                        artifact_context=artifact_context,
+                        current_user_text=text,
+                    )
+                elif hasattr(llm, "achat"):
                     if project_question and project_context is None and mission_error:
                         result = {
                             "text": "I can’t verify current project information because Mission Control did not respond. No project status has been inferred.",
@@ -500,7 +534,7 @@ class ConversationExecutionService:
                         self._active.pop(active_key, None)
 
             provenance = {
-                "runtime": "stephanie-llm",
+                "runtime": result.get("runtime") or "stephanie-llm",
                 "provider": result.get("provider"),
                 "model": result.get("model_name"),
                 "cached": bool(result.get("cached", False)),
@@ -518,6 +552,11 @@ class ConversationExecutionService:
                 "mission_project_id": (project_context or {}).get("project", {}).get("id") or mission_project_id,
                 "mission_source": project_context.get("sources") if project_context else None,
                 "mission_observed_at": project_context.get("observed_at") if project_context else None,
+                "worker_route": result.get("worker_route"),
+                "worker_request_ids": result.get("worker_request_ids"),
+                "worker_calls": result.get("worker_calls"),
+                "tool_trace": result.get("tool_trace"),
+                "worker_artifact_context": result.get("artifact_context"),
             }
             provenance = {key: value for key, value in provenance.items() if value is not None}
             # Redact as a final guard before persisting provider metadata.
@@ -530,6 +569,15 @@ class ConversationExecutionService:
                     answer,
                     meta=provenance,
                 )
+                if isinstance(result.get("artifact_context"), dict):
+                    try:
+                        store.update_sis_chat_preferences(conversation_id, {
+                            "model_route": model_route,
+                            "worker_artifact_context": result["artifact_context"],
+                        })
+                    except Exception as exc:
+                        self.logger.log("SISWorkerArtifactContextPersistFailed", {
+                            "conversation_id": conversation_id, "error_type": type(exc).__name__})
             except Exception as exc:
                 # Do not return an answer as successful when the canonical
                 # transcript/turn could not be committed atomically.

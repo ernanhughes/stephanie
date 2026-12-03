@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from jinja2 import Environment, FileSystemLoader
 import pytest
+
+pytestmark = pytest.mark.long
 import httpx
 from omegaconf import OmegaConf
 from sqlalchemy import create_engine
@@ -147,6 +149,13 @@ class FakeChatStore:
             id=18,
             to_dict=lambda: {"id": 18, "title": data["title"]},
         )
+
+    def update_sis_chat_preferences(self, conversation_id, values):
+        assert conversation_id in {17, 18}
+        self.conversation.meta["sis_chat_preferences"] = {
+            **(self.conversation.meta.get("sis_chat_preferences") or {}), **values,
+        }
+        return self.conversation
 
     def get_conversation(self, conversation_id):
         return self.conversation if conversation_id == 17 else None
@@ -566,6 +575,55 @@ def test_sis_chat_creates_conversation_in_existing_store():
             "sis_create_request_id": response.json()["request_id"],
         },
     }
+
+
+def test_persistent_chat_executor_uses_worker_and_restores_artifact_context():
+    app = make_app()
+    app.state.cfg["chat_runtime"]["worker_chat"] = {
+        "enabled": True,
+        "model_route": "private-test",
+    }
+
+    class FakeWorkerChat:
+        def __init__(self):
+            self.turns = []
+
+        async def execute_turn(self, *, messages, conversation_id, turn_request_id, artifact_context=None,
+                               current_user_text=None):
+            self.turns.append({"messages": messages, "conversation_id": conversation_id,
+                               "turn_request_id": turn_request_id, "artifact_context": artifact_context,
+                               "current_user_text": current_user_text})
+            return {"text": f"Worker answer {len(self.turns)}", "provider": "worker",
+                    "model_name": "deepseek-v4.1-flash", "runtime": "worker-chat",
+                    "worker_route": "private-test", "worker_request_ids": [f"wrq_{len(self.turns):032x}"],
+                    "worker_calls": [], "tool_trace": [],
+                    "artifact_context": {"project_id": "book-a", "chapter_id": "chapter-6",
+                                         "capture_ref": "capture-a", "artifact_state": "current_passages_observed"}}
+
+    worker = FakeWorkerChat()
+    app.state.worker_chat = worker
+    app.state.chat_execution.worker_chat = worker
+    with TestClient(app) as client:
+        first = client.post("/chats/17/messages", json={"text": "Discuss chapter six"},
+                            headers={"Idempotency-Key": "worker-turn-1"})
+        second = client.post("/chats/17/messages", json={"text": "Explain that more simply"},
+                             headers={"Idempotency-Key": "worker-turn-2"})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert len(worker.turns) == 2
+    assert worker.turns[0]["artifact_context"] is None
+    assert worker.turns[0]["current_user_text"] == "Discuss chapter six"
+    assert worker.turns[1]["artifact_context"] == {
+        "project_id": "book-a", "chapter_id": "chapter-6", "capture_ref": "capture-a",
+        "artifact_state": "current_passages_observed",
+    }
+    assert worker.turns[1]["current_user_text"] == "Explain that more simply"
+    assert app.state.container.llm.messages is None
+    assistant_messages = [message for message in app.state.memory.chats.messages
+                          if message.role == "assistant" and message.text.startswith("Worker answer")]
+    assert [message.text for message in assistant_messages] == ["Worker answer 1", "Worker answer 2"]
+    assert assistant_messages[0].meta["worker_route"] == "private-test"
 
 
 def test_interactive_chat_is_disabled_by_default():

@@ -33,6 +33,7 @@ dependencies = [
 
     # Web search / scraping
     "requests>=2.34.2",
+    "jsonschema>=4.22,<5",
     "wikipedia>=1.4",
     "duckduckgo-search>=8.1.1",
     "readability-lxml>=0.9",

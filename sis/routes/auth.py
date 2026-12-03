@@ -108,10 +108,13 @@ def readiness(request: Request):
     cfg = request.app.state.cfg
     chat = cfg.get("chat_runtime", {})
     model = chat.get("model", {})
+    worker_chat = chat.get("worker_chat", {}) or {}
     gates = chat.get("readiness", {})
     auth_ready = request.app.state.auth_settings.ready
     db_ready = bool(getattr(request.app.state, "database_ready", False))
-    model_configured = bool(model.get("name") and model.get("api_base"))
+    worker_route = str(worker_chat.get("model_route") or "")
+    worker_chat_enabled = bool(worker_chat.get("enabled") and worker_route)
+    model_configured = worker_chat_enabled or bool(model.get("name") and model.get("api_base"))
     model_verified = bool(gates.get("model_verified", False))
     persistence_verified = bool(gates.get("live_persistence_verified", False))
     chat_configured = bool(chat.get("enabled", False))
@@ -128,7 +131,10 @@ def readiness(request: Request):
             chat_configured
             and auth_ready
             and db_ready
-            and model_verified
+            and (model_verified or worker_chat_enabled)
             and persistence_verified
         ),
+        "worker_route_configured": worker_chat_enabled,
+        "worker_preflight_per_call": worker_chat_enabled,
+        "worker_route": worker_route or None,
     }

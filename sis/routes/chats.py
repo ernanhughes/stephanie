@@ -136,6 +136,15 @@ def _model_options(request: Request) -> list[dict]:
     settings = _chat_runtime_config(request)
     routing = settings.get("routing", {}) or {}
     preferences = _model_preferences(request).read()
+    worker_chat = settings.get("worker_chat", {}) or {}
+    if worker_chat.get("enabled"):
+        route = str(worker_chat.get("model_route") or "")
+        return ([{"id": f"worker/{route}", "label": f"Private Worker — {route}",
+                  "provider": "worker", "model": route, "economic_tier": "subscription",
+                  "availability": "available" if route else "unavailable", "status": "unverified",
+                  "data_classes": ["private"],
+                  "reason": "Preflight, private data policy, and structured response validation run before each call."}]
+                if route else [])
     try:
         llm = request.app.state.container.get("llm")
         api_key_present = bool(getattr(getattr(llm, "_free_first_chat", None), "api_key", ""))
@@ -255,13 +264,15 @@ def _require_interactive_chat(request: Request):
         raise HTTPException(status_code=404, detail="Interactive chat is disabled")
     readiness = settings.get("readiness", {})
     model = settings.get("model", {}) or {}
+    worker_route = (settings.get("worker_chat", {}) or {}).get("model_route")
+    worker_enabled = bool((settings.get("worker_chat", {}) or {}).get("enabled") and worker_route)
     if not request.app.state.auth_settings.ready:
         raise HTTPException(status_code=503, detail="SIS authentication is not configured")
     if not getattr(request.app.state, "database_ready", False):
         raise HTTPException(status_code=503, detail="The configured database is not ready")
-    if not (model.get("name") and model.get("api_base")):
+    if not worker_enabled and not (model.get("name") and model.get("api_base")):
         raise HTTPException(status_code=503, detail="No chat model is configured")
-    if not readiness.get("model_verified", False):
+    if not worker_enabled and not readiness.get("model_verified", False):
         raise HTTPException(status_code=503, detail="The configured model has not passed its live verification gate")
     if not readiness.get("live_persistence_verified", False):
         raise HTTPException(status_code=503, detail="Live conversation persistence has not passed its verification gate")
@@ -274,7 +285,10 @@ def _chat_readiness(request: Request) -> dict:
     model = settings.get("model", {}) or {}
     auth_ready = bool(request.app.state.auth_settings.ready)
     database_ready = bool(getattr(request.app.state, "database_ready", False))
-    model_configured = bool(model.get("name") and model.get("api_base"))
+    worker_chat = settings.get("worker_chat", {}) or {}
+    worker_enabled = bool(worker_chat.get("enabled") and worker_chat.get("model_route"))
+    model_configured = worker_enabled or bool(model.get("name") and model.get("api_base"))
+    # Worker is checked per inference; do not imply a boot-time live model test.
     model_verified = bool(readiness.get("model_verified", False))
     persistence_verified = bool(readiness.get("live_persistence_verified", False))
     configured = bool(settings.get("enabled", False))
@@ -288,7 +302,7 @@ def _chat_readiness(request: Request) -> dict:
         for item in (routing.get("routes", []) or [])
     ]
     ready = all(
-        (configured, auth_ready, database_ready, model_configured, model_verified, persistence_verified)
+        (configured, auth_ready, database_ready, model_configured, (model_verified or worker_enabled), persistence_verified)
     )
     if not configured:
         message = "Interactive chat is disabled by configuration."
@@ -298,6 +312,8 @@ def _chat_readiness(request: Request) -> dict:
         message = "The configured database is not ready."
     elif not model_configured:
         message = "No chat model is configured."
+    elif worker_enabled:
+        message = "Worker route and private-data policy are preflighted before each conversation call."
     elif not model_verified:
         message = "The configured model has not passed a real inference check."
     elif not persistence_verified:
@@ -312,7 +328,7 @@ def _chat_readiness(request: Request) -> dict:
         "model_verified": model_verified,
         "persistence_verified": persistence_verified,
         "enabled": ready,
-        "model_name": model.get("name"),
+        "model_name": f"worker/{worker_chat.get('model_route')}" if worker_enabled else model.get("name"),
         "external_routes": external_routes,
         "message": message,
     }
@@ -486,9 +502,11 @@ async def create_chat(
         status = 422 if "Idempotency-Key" in str(exc) else 409
         raise HTTPException(status_code=status, detail=str(exc)) from exc
     current_preferences = _model_preferences(request).read()
+    worker_chat = _chat_runtime_config(request).get("worker_chat", {}) or {}
+    initial_route = f"worker/{worker_chat['model_route']}" if worker_chat.get("enabled") and worker_chat.get("model_route") else current_preferences["preferred_model"]
     request.app.state.memory.chats.update_sis_chat_preferences(
         conversation.id,
-        {"model_route": current_preferences["preferred_model"], "mission_project_id": None},
+        {"model_route": initial_route, "mission_project_id": None},
     )
     return {"conversation": conversation.to_dict(), "request_id": request_id}
 

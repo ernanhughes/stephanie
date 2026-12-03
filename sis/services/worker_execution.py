@@ -162,6 +162,23 @@ class WorkerClient:
             raise WorkerExecutionError("WORKER_MODEL_DISCOVERY_INVALID", "Worker model discovery response is invalid")
         return [str(row["id"]) for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)]
 
+    def model_catalogue(self) -> dict:
+        body = self._json("GET", "/v1/models/catalogue", timeout_seconds=5)
+        if not isinstance(body.get("approved"), list):
+            raise WorkerExecutionError("WORKER_MODEL_CATALOGUE_INVALID", "Worker model catalogue is invalid")
+        return body
+
+    def model_preflight(self, model: str, *, policy: str | None = None) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", model or ""):
+            raise WorkerExecutionError("WORKER_MODEL_INVALID", "Worker route identifier is invalid")
+        params = {"model": model}
+        if policy:
+            params["policy"] = policy
+        body = self._json("GET", "/v1/models/preflight", params=params, timeout_seconds=5)
+        if not isinstance(body.get("decision"), str) or not isinstance(body.get("routes"), list):
+            raise WorkerExecutionError("WORKER_PREFLIGHT_INVALID", "Worker model preflight response is invalid")
+        return body
+
     def run(self, work_request: dict) -> dict:
         body = self._json("POST", "/v1/work", body=work_request)
         return validate_work_result(body, expected_backend=work_request["execution"]["backend"])

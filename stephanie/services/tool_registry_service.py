@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import asyncio
 from typing import Any, Dict, List, Tuple
+from jsonschema import Draft202012Validator
 
 from stephanie.services.service_protocol import Service
 from stephanie.tools.protocol import ToolSpec, registered_tools
@@ -15,10 +17,14 @@ class ToolRegistryService(Service):
     a runtime manifest filtered by service availability.
     """
     def __init__(self, packages: List[str] = None, service_facts: Dict[str, Any] = None):
-        self._packages = packages or ["stephanie.tools"]
+        self._packages = ["stephanie.tools"] if packages is None else packages
         self._service_facts = service_facts or {}
         self._manifest: Dict[str, Any] = {}
         self._initialized = False
+
+    @property
+    def name(self) -> str:
+        return "sis-tool-registry"
 
     def initialize(self, **kwargs) -> None:
         # Load tool modules
@@ -27,6 +33,9 @@ class ToolRegistryService(Service):
                 importlib.import_module(m.name)
         self._manifest = self._build_manifest()
         self._initialized = True
+
+    def shutdown(self) -> None:
+        self._initialized = False
 
     def _is_service_up(self, name: str) -> bool:
         info = (self._service_facts.get(name) or {}).copy()
@@ -69,5 +78,12 @@ class ToolRegistryService(Service):
         spec = mapping.get(name)
         if not spec or not spec.handler:
             return {"error": f"Unknown tool '{name}'"}
-        # You may validate params against spec.input_schema here.
-        return await spec.handler(params)
+        validator = Draft202012Validator(spec.input_schema)
+        errors = sorted(validator.iter_errors(params), key=lambda error: list(error.path))
+        if errors:
+            path = ".".join(str(part) for part in errors[0].absolute_path) or "params"
+            return {"error": "Invalid tool parameters", "path": path}
+        try:
+            return await asyncio.wait_for(spec.handler(params), timeout=spec.timeout_s)
+        except asyncio.TimeoutError:
+            return {"error": "Tool execution timed out"}
