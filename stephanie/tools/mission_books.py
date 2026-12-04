@@ -189,6 +189,12 @@ def _compact_editorial_result(operation: str, value: dict[str, Any]) -> dict[str
             compact["critique"] = {"issues": [str(item)[:500] for item in critique.get("issues", [])[:8]],
                                    "meaning_preserved": critique.get("meaning_preserved"),
                                    "protected_content_preserved": critique.get("protected_content_preserved"),
+                                   "clarity": critique.get("clarity"),
+                                   "technical_accuracy": critique.get("technical_accuracy"),
+                                   "reader_comprehension": critique.get("reader_comprehension"),
+                                   "authorial_voice": critique.get("authorial_voice"),
+                                   "formatting": critique.get("formatting"),
+                                   "genuinely_preferable": critique.get("genuinely_preferable"),
                                    "recommendation": critique.get("recommendation")}
     elif operation == "proposal":
         for key in ("generation", "critique"):
@@ -323,7 +329,7 @@ async def mission_list_book_chapters(params: dict[str, Any]) -> dict[str, Any]:
 
 @tool(ToolSpec(
     name="mission_read_current_chapter", version="1.0.0",
-    summary="Read a current ALIVE-backed chapter by registered book ID and chapter ID; never accepts a path.",
+    summary="Read current ALIVE-backed chapter identity and freshness metadata only; use mission_search_current_chapter for passages. Never accepts a path.",
     input_schema={"type": "object", "properties": {
         "project_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,120}$"},
         "chapter_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,256}$"}},

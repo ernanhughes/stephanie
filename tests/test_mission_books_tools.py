@@ -118,7 +118,9 @@ def test_editorial_tool_result_compaction_preserves_decision_and_receipt_fields(
                    "provider_events": [{"detail": "x" * 10000}],
                    "cost": {"low_usd": 0.001, "high_usd": 0.002, "currency": "USD", "status": "known"}},
         "critique": {"issues": [], "meaning_preserved": True,
-                     "protected_content_preserved": True, "recommendation": "accept"},
+                     "protected_content_preserved": True, "clarity": 4, "technical_accuracy": 5,
+                     "reader_comprehension": 4, "authorial_voice": 3, "formatting": 4,
+                     "genuinely_preferable": True, "recommendation": "accept"},
         "budget": {"cap_usd": 5.0, "estimated_usd": 0.02, "reserved_usd": 0.0,
                    "calls": [{"detail": "x" * 10000}]},
     }
@@ -128,6 +130,8 @@ def test_editorial_tool_result_compaction_preserves_decision_and_receipt_fields(
     assert compact["worker_request_id"] == raw["worker_request_id"]
     assert compact["candidate_sha256"] == "b" * 64
     assert compact["critique"]["recommendation"] == "accept"
+    assert compact["critique"]["clarity"] == 4
+    assert compact["critique"]["genuinely_preferable"] is True
     assert compact["worker"]["observed"]["model"] == "gpt-6-luna"
     assert compact["budget"] == {"cap_usd": 5.0, "estimated_usd": 0.02, "reserved_usd": 0.0}
     assert len(json.dumps(compact, separators=(",", ":"))) < 2000

@@ -19,6 +19,20 @@ from stephanie.tools.protocol import registered_tools
 
 
 _CALL_ID = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+_READ_ONLY_TOOL_NAMES = frozenset({
+    "mission_resolve_registered_book",
+    "mission_list_registered_books",
+    "mission_list_book_chapters",
+    "mission_read_current_chapter",
+    "mission_search_current_chapter",
+    "mission_get_current_writer_findings",
+    "mission_get_review_studio_proposal",
+})
+_SIDE_EFFECTING_TOOL_NAMES = frozenset({
+    "mission_generate_review_studio_alternatives",
+    "mission_critique_review_studio_candidate",
+    "mission_retain_pending_review_studio_proposal",
+})
 _TOOL_RESULT_CONTEXT_LIMIT = 3500
 _TOOL_RESULT_EXCERPT = " [tool result excerpt; full result retained in execution trace]"
 _RESPONSE_SCHEMA = {
@@ -319,17 +333,30 @@ class WorkerChatService:
             # backend continues to enforce the full configured allowlist.
             # This reduces prompt size and avoids presenting proposal tools in
             # ordinary read/explain turns.
+            passage_request = any(word in text for word in (
+                "passage", "find", "explain", "improve", "rewrite", "editorial", "critique",
+                "alternatives", "retain",
+            ))
+            editorial_request = any(word in text for word in (
+                "improve", "rewrite", "edit this", "alternatives", "suggest an edit",
+                "editorial", "critique",
+            ))
             relevant = {
                 "mission_resolve_registered_book", "mission_list_book_chapters",
                 "mission_read_current_chapter", "mission_search_current_chapter",
             }
+            if passage_request:
+                # The read tool returns identity/freshness metadata only. Leaving
+                # it visible next to search invites a redundant read after the
+                # passage has already been returned.
+                relevant.discard("mission_read_current_chapter")
             if re.search(r"\bregistered books?\b", text) or "list my books" in text:
                 relevant.add("mission_list_registered_books")
             if any(word in text for word in ("writer", "assessment", "review findings")):
                 relevant.add("mission_get_current_writer_findings")
             if "proposal" in text:
                 relevant.add("mission_get_review_studio_proposal")
-            if any(word in text for word in ("improve", "rewrite", "edit this", "alternatives", "suggest an edit", "editorial", "critique")):
+            if editorial_request:
                 relevant.update({"mission_generate_review_studio_alternatives", "mission_critique_review_studio_candidate"})
             if any(word in text for word in ("save", "retain", "open in mission control")):
                 relevant.update({"mission_retain_pending_review_studio_proposal", "mission_get_review_studio_proposal"})
@@ -731,14 +758,29 @@ class WorkerChatService:
                     })
                 final_text = "I reached the configured continuation limit before I could finish. No further model call was made."
                 break
+            # Validate every identity in this list before executing any tool.
+            # A valid first call followed by an invalid or duplicate second
+            # call must not leave a side effect behind a failed turn. A
+            # read-only ID may recur across model calls because the cached
+            # result is reused; a side-effecting ID may not.
+            call_ids: list[str] = []
+            for item in tool_calls:
+                call_id = item.get("id") if isinstance(item, dict) else None
+                name = item.get("name") if isinstance(item, dict) else None
+                if (not isinstance(call_id, str) or not _CALL_ID.fullmatch(call_id)
+                        or call_id in call_ids
+                        or (call_id in used_call_ids and name not in _READ_ONLY_TOOL_NAMES)):
+                    raise WorkerChatError("TOOL_CALL_ID_INVALID",
+                                          "Worker returned an invalid or repeated tool-call identity.")
+                call_ids.append(call_id)
             recent.append({"role": "assistant", "content": raw})
             repeated_tool_request = False
             for item in tool_calls:
                 call_id = item.get("id")
                 name = item.get("name")
                 args = item.get("arguments")
-                if not isinstance(call_id, str) or not _CALL_ID.fullmatch(call_id) or call_id in used_call_ids:
-                    raise WorkerChatError("TOOL_CALL_ID_INVALID", "Worker returned an invalid or repeated tool-call identity.")
+                reused_id = call_id in used_call_ids
+                trace_call_id = f"{call_id}:{call_index}" if reused_id else call_id
                 used_call_ids.add(call_id)
                 call_traces[-1]["tool_call_count"] += 1
                 if not isinstance(args, dict):
@@ -757,7 +799,10 @@ class WorkerChatService:
                     ).encode()).hexdigest()
                     tool_result, original_auth, _original_call_id = tool_result_cache[cache_key]
                     auth_state = "reused_verified_result" if original_auth == "executed" else "reused_failure_no_retry"
-                    repeated_tool_request = True
+                    # A read-only call id may recur across model calls; return
+                    # the cached result and let the loop continue. Equivalent
+                    # calls with a different id retain the old stop behavior.
+                    repeated_tool_request = not (reused_id and name in _READ_ONLY_TOOL_NAMES)
                 elif tool_calls_used >= max_tool_calls:
                     tool_result = {"error": "The configured tool-call limit was reached; no tool was executed."}
                     auth_state = "rejected_tool_limit"
@@ -787,12 +832,12 @@ class WorkerChatService:
                 if len(result_json) > 7000:
                     result_json = json.dumps({"error": "Tool result exceeded the conversational result bound; request a narrower passage or book."})
                     auth_state = "tool_result_too_large"
-                tool_traces.append({"call_id": call_id, "tool_name": name, "authorization": auth_state,
+                tool_traces.append({"call_id": trace_call_id, "tool_name": name, "authorization": auth_state,
                                     "arguments_sha256": hashlib.sha256(json.dumps(args, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
                                     "result_json": result_json[:7000],
                                     "result_sha256": hashlib.sha256(result_json.encode()).hexdigest(),
                                     "worker_request_id": worker_id})
-                recent.append({"role": "tool", "content": json.dumps({"tool_call_id": call_id, "tool_name": name,
+                recent.append({"role": "tool", "content": json.dumps({"tool_call_id": trace_call_id, "tool_name": name,
                                                                            "authorization": auth_state, "result": tool_result},
                                                                           ensure_ascii=False, separators=(",", ":"))[:3200]})
                 if repeated_tool_request:

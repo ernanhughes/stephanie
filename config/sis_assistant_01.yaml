@@ -60,11 +60,11 @@ chat_runtime:
     model_route: default_luna_go
     policy: default
     data_policy: private
-    investigation_id: STEPHANIE-FIX-01
+    investigation_id: AR-06-LOOP
     budget_ceiling_usd: 5.0
     budget_baseline_high_usd: 0.0
     budget_baseline_refs: []
-    budget_ledger_path: C:/Projects/stephanie/data/stephanie-fix-01-budget.sqlite3
+    budget_ledger_path: C:/Projects/stephanie/data/ar06-loop-chat-budget.sqlite3
     minimum_call_reservation_usd: 0.02
     request_timeout_seconds: 90
     model_timeout_ms: 60000

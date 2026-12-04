@@ -129,7 +129,7 @@ def test_worker_tool_manifest_is_scoped_to_user_intent(tmp_path):
         "mission_critique_review_studio_candidate", "mission_retain_pending_review_studio_proposal",
     ]
 
-    read_names = {item["name"] for item in service._tool_manifest("Explain the temperature passage")}
+    read_names = {item["name"] for item in service._tool_manifest("Show chapter identity and freshness for 06-chapter.md")}
     registered_book_names = {
         item["name"]
         for item in service._tool_manifest(
@@ -146,6 +146,41 @@ def test_worker_tool_manifest_is_scoped_to_user_intent(tmp_path):
     assert {"mission_generate_review_studio_alternatives", "mission_critique_review_studio_candidate"} <= edit_names
     assert "mission_retain_pending_review_studio_proposal" in save_names
     assert "mission_list_registered_books" in registered_book_names
+
+
+def test_editorial_manifest_hides_metadata_reader_but_identity_manifest_keeps_it(tmp_path):
+    service, _client, _registry, _budget = build_service(tmp_path, [response("answer", "Ready.")])
+    service.config["allowed_tools"] = [
+        "mission_resolve_registered_book", "mission_list_book_chapters",
+        "mission_read_current_chapter", "mission_search_current_chapter",
+        "mission_generate_review_studio_alternatives",
+        "mission_critique_review_studio_candidate",
+        "mission_retain_pending_review_studio_proposal",
+    ]
+
+    editorial_names = {
+        item["name"]
+        for item in service._tool_manifest(
+            "Find the passage about raw-logit MSE, explain it, propose an editorial improvement, "
+            "critique it, and recommend whether to retain it."
+        )
+    }
+    identity_names = {
+        item["name"]
+        for item in service._tool_manifest(
+            "What is the identity and freshness of chapter 06-chapter.md?"
+        )
+    }
+
+    assert "mission_read_current_chapter" not in editorial_names
+    assert {
+        "mission_resolve_registered_book",
+        "mission_search_current_chapter",
+        "mission_generate_review_studio_alternatives",
+        "mission_critique_review_studio_candidate",
+        "mission_retain_pending_review_studio_proposal",
+    } <= editorial_names
+    assert "mission_read_current_chapter" in identity_names
 
 
 def test_maximal_artifact_locator_stays_inside_worker_objective_bound(tmp_path):
@@ -228,6 +263,72 @@ def test_repeated_equivalent_tool_call_reuses_result_and_stops_costly_loop(tmp_p
     assert len(client.requests) == 2
     assert registry.calls == [("mission_list_registered_books", {})]
     assert [item["authorization"] for item in result["tool_trace"]] == ["executed", "reused_verified_result"]
+
+
+def test_duplicate_tool_call_id_prevents_retention_side_effect(tmp_path):
+    retention = {"id": "retain-valid", "name": "mission_retain_pending_review_studio_proposal",
+                 "arguments": {}}
+    duplicate = {"id": "retain-valid", "name": "mission_retain_pending_review_studio_proposal",
+                 "arguments": {}}
+    service, _client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[retention, duplicate]),
+    ])
+    service.config["allowed_tools"] = ["mission_retain_pending_review_studio_proposal"]
+
+    with pytest.raises(WorkerChatError) as caught:
+        asyncio.run(service.execute_turn(
+            messages=[{"role": "user", "content": "Retain this proposal."}],
+            conversation_id=4, turn_request_id="duplicate-tool-id",
+        ))
+
+    assert caught.value.code == "TOOL_CALL_ID_INVALID"
+    assert registry.calls == []
+
+
+def test_repeated_read_only_id_across_model_calls_reuses_cache_and_continues(tmp_path):
+    call = {"id": "resolve-same", "name": "mission_resolve_registered_book",
+            "arguments": {"query": "distillation"}}
+    service, client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[call]),
+        response("tools", calls=[call]),
+        response("answer", "Resolved once."),
+    ])
+    service.config["allowed_tools"] = ["mission_resolve_registered_book"]
+
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Resolve the distillation book."}],
+        conversation_id=4, turn_request_id="repeated-read-id",
+    ))
+
+    assert result["text"] == "Resolved once."
+    assert registry.calls == [("mission_resolve_registered_book", {"query": "distillation"})]
+    assert [item["authorization"] for item in result["tool_trace"]] == [
+        "executed", "reused_verified_result",
+    ]
+    assert [item["call_id"] for item in result["tool_trace"]] == [
+        "resolve-same", "resolve-same:2",
+    ]
+    assert len(client.requests) == 3
+
+
+def test_repeated_side_effect_id_across_model_calls_is_rejected(tmp_path):
+    retention = {"id": "retain-cross", "name": "mission_retain_pending_review_studio_proposal",
+                 "arguments": {}}
+    service, _client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[retention]),
+        response("tools", calls=[retention]),
+        response("answer", "Should not be reached."),
+    ])
+    service.config["allowed_tools"] = ["mission_retain_pending_review_studio_proposal"]
+
+    with pytest.raises(WorkerChatError) as caught:
+        asyncio.run(service.execute_turn(
+            messages=[{"role": "user", "content": "Retain this proposal."}],
+            conversation_id=4, turn_request_id="repeated-side-effect-id",
+        ))
+
+    assert caught.value.code == "TOOL_CALL_ID_INVALID"
+    assert registry.calls == [("mission_retain_pending_review_studio_proposal", {})]
 
 
 def test_tool_request_may_include_model_explanation_text(tmp_path):
