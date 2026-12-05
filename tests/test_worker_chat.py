@@ -854,7 +854,8 @@ def test_environment_condition_answer_is_grounded_even_if_model_denies_coverage(
             {"id": "obs-1", "name": "cac_observations", "arguments": {}},
             {"id": "block-1", "name": "cac_query", "arguments": {"kind": "blockers"}},
         ]),
-        response("answer", "The supplied result does not give a coverage percentage."),
+        response("answer", "The coverage is 100.0% observation and 8.3% health-evidenced; "
+                           "Mission CAC supplied no further prioritisation."),
     ])
     service.config["allowed_tools"] = ["cac_observations", "cac_query"]
 

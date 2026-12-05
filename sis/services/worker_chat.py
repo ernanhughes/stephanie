@@ -1245,11 +1245,19 @@ class WorkerChatService:
                     observation_result.get("observation_coverage") or "") in final_text
                 has_health = health_pct in final_text or str(
                     observation_result.get("health_evidenced_coverage") or "") in final_text
-                has_blockers = (blocker_result is None
-                                or "blocker" in lower_answer
-                                or any(str(row.get("app_id") or "").casefold() in lower_answer
-                                       for row in (blocker_result.get("results") or [])
-                                       if isinstance(row, dict) and row.get("app_id")))
+                blocker_summaries = []
+                if blocker_result:
+                    for row in (blocker_result.get("results") or []):
+                        if not isinstance(row, dict):
+                            continue
+                        for problem in (row.get("problems") or []):
+                            if isinstance(problem, dict) and problem.get("summary"):
+                                blocker_summaries.append(str(problem["summary"]).casefold())
+                has_blockers = (
+                    blocker_result is None
+                    or "blocker" in lower_answer
+                    or any(summary in lower_answer for summary in blocker_summaries)
+                )
                 if not (has_observation and has_health and has_blockers):
                     grounded = self._environment_condition_answer(tool_traces)
                     if grounded:
