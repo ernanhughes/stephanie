@@ -449,16 +449,10 @@ def _matrix_observation_view(value: Any, *, include_dimensions: bool = True,
         "mechanism_count": len(row.get("mechanisms") or []),
         "mechanisms": [item for item in mechanisms if item],
     }
-    if errors:
-        result["errors"] = [item for item in errors if item]
-    if unsupported:
-        result["unsupported"] = unsupported
-    source_checkout = _source_checkout_view(row.get("source_checkout"))
-    if source_checkout:
-        result["source_checkout"] = source_checkout
-    runtime_identity = _runtime_identity_view(row.get("runtime_identity"))
-    if runtime_identity:
-        result["runtime_identity"] = runtime_identity
+    result["errors"] = [item for item in errors if item]
+    result["unsupported"] = unsupported
+    result["source_checkout"] = _source_checkout_view(row.get("source_checkout"))
+    result["runtime_identity"] = _runtime_identity_view(row.get("runtime_identity"))
     if include_dimensions:
         dims = row.get("dimensions") if isinstance(row.get("dimensions"), dict) else {}
         result["dimensions"] = {
