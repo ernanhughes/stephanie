@@ -960,12 +960,10 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                 "error_app_ids": error_ids,
                 "mechanism_failures": failures[:12],
                 "observation_note": (
-                    "Live readiness comes from registered Mission mechanisms "
-                    "(HTTP/CLI/artifact/ledger/library/event). Mechanism failure is not application "
-                    "failure; library identity is not process health. Observation coverage is not "
-                    "health coverage."
+                    "Observed via registered Mission mechanisms (HTTP/CLI/artifact/ledger/library/event); "
+                    "mechanism failure is not application failure, library identity is not process health, "
+                    "and observation coverage is not health coverage."
                 ),
-                "note": "The matrix is separate from manifest declarations. Unknown is not proof of failure.",
             }
         return _bounded(result, identity=["source", "observed_at", "retrieved_at", "app_id",
                                           "live_observation", "coverage", "observation_coverage",
