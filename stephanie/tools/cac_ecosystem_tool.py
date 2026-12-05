@@ -291,7 +291,7 @@ def _bounded(result: dict[str, Any], *, identity: list[str], hint: str,
     """Return a compact result; never fail a turn because a catalogue is large."""
     result = _clip_recursive(result)
     if _encoded_size(result) <= limit:
-        result["complete"] = True
+        result["complete"] = not bool(result.get("truncated") or result.get("narrowing_hint"))
         return result
     result = dict(result)
     result["complete"] = False

@@ -216,6 +216,7 @@ def test_empty_catalogue_and_large_catalogue_are_bounded(monkeypatch):
     assert result["total_matching"] == 300
     assert result["applications"]
     assert result["truncated"] is True
+    assert result["complete"] is False
     assert result["narrowing_hint"]
 
 
