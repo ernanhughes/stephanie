@@ -840,7 +840,18 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                 "declared_readiness": (declared or {}).get("readiness", "unknown"),
                 "observed_readiness": observed_readiness,
                 "observation_state": (live_view or {}).get("state", "not_observed"),
-                "freshness": (live_view or {}).get("state", "not_observed"),
+                "freshness": {
+                    "state": (live_view or {}).get("state", "not_observed"),
+                    "observed_at": (live_view or {}).get("observed_at") or _text(raw.get("observed_at"), 80),
+                    "ttl_seconds": max(
+                        [float((item.get("freshness") or {}).get("ttl_seconds"))
+                         for item in ((live_view or {}).get("mechanisms") or [])
+                         if isinstance(item, dict)
+                         and isinstance((item.get("freshness") or {}).get("ttl_seconds"), (int, float))]
+                        or [(raw.get("cache") if isinstance(raw.get("cache"), dict) else {}).get("ttl_seconds")]
+                    ),
+                    "cache_ttl_seconds": (raw.get("cache") if isinstance(raw.get("cache"), dict) else {}).get("ttl_seconds"),
+                },
                 "observation_note": (
                     "Live observation is assembled from registered Mission mechanisms "
                     "(HTTP/CLI/artifact/ledger/library/event). A mechanism failure is not an "
@@ -936,6 +947,12 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                 "observation_coverage": observation_coverage,
                 "health_evidenced_coverage": health_coverage,
                 "environment_condition": environment_condition,
+                "freshness": {
+                    "state": "mixed",
+                    "observed_at": _text(raw.get("observed_at"), 80),
+                    "ttl_seconds": (raw.get("cache") if isinstance(raw.get("cache"), dict) else {}).get("ttl_seconds"),
+                    "cache_ttl_seconds": (raw.get("cache") if isinstance(raw.get("cache"), dict) else {}).get("ttl_seconds"),
+                },
                 "applications_columns": ["app_id", "state", "readiness", "health_evidenced"],
                 "applications": app_rows,
                 "healthy_app_ids": healthy_ids,
@@ -953,7 +970,7 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
         return _bounded(result, identity=["source", "observed_at", "retrieved_at", "app_id",
                                           "live_observation", "coverage", "observation_coverage",
                                           "health_evidenced_coverage", "environment_condition",
-                                          "applications", "healthy_app_ids", "degraded_app_ids",
+                                          "freshness", "applications", "healthy_app_ids", "degraded_app_ids",
                                           "mechanism_failures", "declaration", "observation_note",
                                           "note"],
                         hint="Request one app_id for its full mechanism row.")

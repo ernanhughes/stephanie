@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+from datetime import datetime, timezone
 
 import pytest
 
@@ -653,12 +654,13 @@ def test_cac_follow_up_refetches_current_evidence_instead_of_cached_facts(tmp_pa
     ))
 
     detail_calls = [call for call in registry.calls if call[0] == "cac_application_detail"]
-    assert len(detail_calls) == 2
+    assert len(detail_calls) == 1
     assert detail_calls[0][1] == {"app_id": "writer"}
-    assert "cac_app_id" in client.requests[2]["objective"]
-    assert "2026-12-05T18:00:02Z" in client.requests[3]["objective"]
-    assert second["tool_trace"][0]["authorization"] == "executed"
-    assert "observation is current only as a retrieval timestamp" in second["text"]
+    assert len(client.requests) == 2
+    assert second["worker_request_ids"] == []
+    assert second["tool_trace"] == []
+    assert "not a new Mission probe" in second["text"]
+    assert "2026-12-05T18:00:01Z" in second["text"]
 
 
 def test_repair_request_cannot_reach_a_write_or_command_tool(tmp_path):
@@ -890,3 +892,98 @@ def test_environment_condition_answer_is_grounded_even_if_model_denies_coverage(
     assert "3/36 (8.3%)" in result["text"]
     assert "HARNESS routes not loaded." in result["text"]
     assert "does not give a coverage percentage" not in result["text"]
+
+def _observation_artifact(scope="environment", state="mixed", ttl=120.0, age_seconds=5):
+    observed = datetime.now(timezone.utc).timestamp() - age_seconds
+    return {
+        "cac_observation_scope": scope,
+        "cac_observation_state": state,
+        "cac_observed_at": datetime.fromtimestamp(observed, timezone.utc).isoformat().replace("+00:00", "Z"),
+        "cac_observation_ttl_seconds": ttl,
+        "cac_health_evidenced_applications": 3,
+        "cac_observation_error_applications": 3,
+    }
+
+
+def test_cac_observation_artifact_preserves_locator_and_coverage_counts():
+    observation = {
+        "source": "Mission CAC observations", "observed_at": "2026-12-05T23:15:37Z",
+        "coverage": {"health_evidenced_applications": 3},
+        "environment_condition": {"health_evidenced": 3, "mechanism_failure_applications": 3},
+        "error_app_ids": ["alive", "progress", "reader"],
+        "freshness": {"state": "mixed", "observed_at": "2026-12-05T23:15:37Z", "ttl_seconds": 120.0},
+    }
+    artifact = WorkerChatService._artifact_update({}, "cac_observations", observation)
+    assert artifact["cac_observation_scope"] == "environment"
+    assert artifact["cac_observation_state"] == "mixed"
+    assert artifact["cac_observed_at"] == "2026-12-05T23:15:37Z"
+    assert artifact["cac_observation_ttl_seconds"] == 120.0
+    assert artifact["cac_health_evidenced_applications"] == 3
+    assert artifact["cac_observation_error_applications"] == 3
+    assert len(json.dumps(artifact, separators=(",", ":"))) <= 2500
+
+
+def test_environment_observation_freshness_follow_up_uses_artifact_without_tool_loop(tmp_path):
+    service, client, registry, _budget = build_service(tmp_path, [])
+    question = "Is that observation current?"
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": question}],
+        conversation_id=20, turn_request_id="freshness-environment",
+        artifact_context=_observation_artifact(), current_user_text=question,
+    ))
+    assert client.requests == []
+    assert registry.calls == []
+    assert result["worker_request_ids"] == []
+    assert "The saved CAC observation for the environment" in result["text"]
+    assert "current as a saved observation" in result["text"]
+    assert "not a new Mission probe" in result["text"]
+    assert "continuation limit" not in result["text"]
+
+
+def test_named_application_observation_freshness_uses_artifact_scope(tmp_path):
+    service, client, registry, _budget = build_service(tmp_path, [])
+    question = "Is it stale?"
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": question}],
+        conversation_id=21, turn_request_id="freshness-app",
+        artifact_context=_observation_artifact(scope="check", state="cached", ttl=3600.0, age_seconds=30),
+        current_user_text=question,
+    ))
+    assert client.requests == [] and registry.calls == []
+    assert "application check" in result["text"]
+    assert "cached" in result["text"]
+    assert "current as a saved observation" in result["text"]
+
+
+def test_stale_and_failed_observations_answer_freshness_without_worker_call(tmp_path):
+    service, client, registry, _budget = build_service(tmp_path, [])
+    stale = _observation_artifact(state="stale", ttl=120.0, age_seconds=300)
+    failed = _observation_artifact(scope="reader", state="failed", ttl=120.0, age_seconds=5)
+    stale_result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "How old is that?"}],
+        conversation_id=22, turn_request_id="freshness-stale",
+        artifact_context=stale, current_user_text="How old is that?",
+    ))
+    failed_result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Is that observation current?"}],
+        conversation_id=23, turn_request_id="freshness-failed",
+        artifact_context=failed, current_user_text="Is that observation current?",
+    ))
+    assert client.requests == [] and registry.calls == []
+    assert "stale" in stale_result["text"]
+    assert "not current" in failed_result["text"]
+    assert "not a new Mission probe" in failed_result["text"]
+
+
+def test_freshness_prompt_instructs_artifact_use_without_repeat(tmp_path):
+    service, _client, _registry, _budget = build_service(tmp_path, [response("answer", "Ready.")])
+    question = "Is that observation current?"
+    tools = [item for item in service._tool_manifest("Is that observation current?")
+             if item["name"] == "cac_observations"]
+    objective = service._prompt(
+        [{"role": "system", "content": "Be evidence grounded."}, {"role": "user", "content": question}],
+        tools, artifact_context=_observation_artifact(),
+        investigation_id="AR-06-LOOP", current_user_text=question,
+    )
+    assert "cac_observed_at" in objective
+    assert "without re-reading unless refresh is explicitly requested" in objective
