@@ -777,3 +777,16 @@ def test_cac_observation_matrix_continuation_stays_within_worker_context(tmp_pat
     assert result["text"].startswith("The matrix shows")
     assert "applications" in client.requests[1]["objective"]
     assert len(client.requests[1]["objective"].encode("utf-8")) <= 11_000
+
+def test_cac_named_application_subject_is_visible_without_common_word_false_positive(tmp_path):
+    service, _client, _registry, _budget = build_service(tmp_path, [response("answer", "Ready.")])
+    service.config["allowed_tools"] = [
+        "mission_resolve_registered_book", "mission_list_book_chapters",
+        "mission_read_current_chapter", "mission_search_current_chapter",
+        "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
+        "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+    ]
+    check_names = {item["name"] for item in service._tool_manifest("Tell me about Check")}
+    edit_names = {item["name"] for item in service._tool_manifest("Improve this paragraph with alternatives")}
+    assert "cac_application_detail" in check_names and "cac_observations" in check_names
+    assert not any(name.startswith("cac_") for name in edit_names)

@@ -372,8 +372,23 @@ class WorkerChatService:
                 "clearport", "clipper", "hugo bookkit", "sidecar", "rein",
                 "praxis", "verity", "zeromodel", "capsule",
             )
-            cac_request = any(word in text for word in application_words) or any(
-                re.search(rf"\b{re.escape(name)}\b", text) for name in application_names
+            known_application_ids = {
+                "ai", "aitest", "alive", "bookbuilder", "capsule", "check", "clearport",
+                "clipper-ai", "cocoder", "codeai", "cortex", "cultivation", "dynamic",
+                "evidence-repair", "hugo-bookkit", "improve", "inspect", "llm-capture",
+                "mission", "next", "praxis", "progress", "reader", "rein", "sidecar",
+                "stephanie", "steward", "tmy", "translator", "verity", "video", "work",
+                "workbench", "worker", "writer", "zeromodel",
+            }
+            named_subject = re.search(
+                r"\b(?:tell me about|what is|what about|status of|details? (?:for|about)|"
+                r"information (?:on|about))\s+(?:the\s+)?([a-z0-9._-]+)\b",
+                text,
+            )
+            cac_request = (
+                any(word in text for word in application_words)
+                or any(re.search(rf"\b{re.escape(name)}\b", text) for name in application_names)
+                or bool(named_subject and named_subject.group(1) in known_application_ids)
             )
             mission_request = any(word in text for word in (
                 "book", "books", "chapter", "chapters", "manuscript", "passage",
@@ -406,6 +421,8 @@ class WorkerChatService:
                     "cac_list_applications", "cac_ecosystem_summary",
                     "cac_application_detail", "cac_query",
                 })
+                if named_subject and named_subject.group(1) in known_application_ids:
+                    relevant.update({"cac_application_detail", "cac_observations"})
                 if any(word in text for word in ("capability", "capabilities", "what can", "can do", "feature", "support")):
                     relevant.add("cac_capabilities")
                 if any(word in text for word in ("depend", "dependency", "dependencies")):
