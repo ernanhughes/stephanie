@@ -415,6 +415,7 @@ def test_observations_matrix_coverage_is_bounded_and_keeps_failures(monkeypatch)
     assert result["coverage"]["observed_applications"] == 3
     assert result["coverage"]["health_evidenced_applications"] == 1
     assert result["coverage"]["health_coverage_pct"] == 33.3
+    assert "1/3 health-evidenced" in result["coverage_statement"]
     assert result["applications_columns"] == [
         "app_id", "state", "readiness", "health_evidenced", "error_count", "unsupported_count"
     ]

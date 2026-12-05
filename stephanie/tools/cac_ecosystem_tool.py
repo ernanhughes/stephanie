@@ -889,6 +889,13 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
             healthy_ids = [item[0] for item in app_rows if item[2] == "healthy"]
             degraded_ids = [item[0] for item in app_rows if item[2] == "degraded"]
             error_ids = [item[0] for item in app_rows if item[4]]
+            health_evidenced_count = summary.get("health_evidenced_applications")
+            health_coverage_pct = summary.get("health_coverage_pct")
+            coverage_statement = (
+                f"{summary.get('observed_applications')}/{summary.get('eligible_applications')} observed "
+                f"({summary.get('coverage_pct')}%); {health_evidenced_count}/"
+                f"{summary.get('eligible_applications')} health-evidenced ({health_coverage_pct}%)"
+            )
             result = {
                 "source": "Mission CAC observations",
                 "observed_at": _text(raw.get("observed_at"), 80),
@@ -907,6 +914,7 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                         "applications_with_unsupported_dimensions"),
                     "unsupported_entries": unsupported_total,
                 },
+                "coverage_statement": coverage_statement,
                 "applications_columns": ["app_id", "state", "readiness", "health_evidenced",
                                          "error_count", "unsupported_count"],
                 "applications": app_rows,
