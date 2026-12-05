@@ -897,11 +897,6 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
             healthy_ids = [item[0] for item in app_rows if item[2] == "healthy"]
             degraded_ids = [item[0] for item in app_rows if item[2] == "degraded"]
             error_ids = [item[0] for item in app_rows if item[3]]
-            legacy_observations = {
-                key: {field: row.get(field) for field in ("status", "observed_at", "reason")
-                      if row.get(field) is not None}
-                for key, row in observed_all.items()
-            }
             result = {
                 "source": "Mission CAC observations",
                 "observed_at": _text(raw.get("observed_at"), 80),
@@ -924,13 +919,10 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                 "degraded_app_ids": degraded_ids,
                 "error_app_ids": error_ids,
                 "mechanism_failures": failures[:12],
-                "legacy_observations": legacy_observations,
                 "declaration_readiness_counts": readiness_counts,
-                "declared": {
-                    "count": len(declared_all),
-                    "readiness_counts": readiness_counts,
-                    "stale_app_ids": [key for key, row in declared_all.items() if row.get("any_stale")][:40],
-                },
+                "declaration_stale_app_ids": [
+                    key for key, row in declared_all.items() if row.get("any_stale")
+                ][:40],
                 "observation_note": (
                     "Live readiness comes from registered Mission mechanisms "
                     "(HTTP/CLI/artifact/ledger/library/event). Mechanism failure is not application "
