@@ -31,6 +31,8 @@ from stephanie.services.execution_experience import ExecutionExperienceService
 from stephanie.services.stn06_experiment import Stn06ExperimentService
 from stephanie.services.tool_registry_service import ToolRegistryService
 from stephanie.tools.mission_books import configure_mission_context
+from stephanie.tools import cac_ecosystem_tool as _cac_tools
+from stephanie.tools.cac_ecosystem_tool import configure_cac_context
 from sis.services.worker_chat import WorkerChatService
 from psycopg2 import OperationalError as PostgresOperationalError
 
@@ -101,6 +103,7 @@ app.state.chat_execution = ConversationExecutionService(
 )
 mission_context_cfg = OmegaConf.to_container(app.state.cfg.get("mission_context", {}), resolve=True)
 configure_mission_context(mission_context_cfg if isinstance(mission_context_cfg, dict) else {})
+configure_cac_context(mission_context_cfg if isinstance(mission_context_cfg, dict) else {})
 app.state.tool_registry = ToolRegistryService(packages=[], service_facts={
     "mission": {"is_healthy": bool((mission_context_cfg or {}).get("enabled", False)), "status": "healthy" if (mission_context_cfg or {}).get("enabled", False) else "unavailable"}
 })

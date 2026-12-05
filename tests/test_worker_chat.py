@@ -5,6 +5,7 @@ import threading
 import pytest
 
 from stephanie.tools import mission_books as _mission_books  # register the production tool set
+from stephanie.tools import cac_ecosystem_tool as _cac_tools  # register the CAC read-only tool set
 from sis.services.worker_chat import WorkerChatBudget, WorkerChatError, WorkerChatService
 
 pytestmark = pytest.mark.long
@@ -49,6 +50,25 @@ class FakeRegistry:
             return {"registered": {"project_id": "book-a"}, "book_id": "book-a", "capture_ref": "capture-a",
                     "chapters": [{"chapter_id": f"chapter-{i}", "title": f"Chapter {i}",
                                   "sha256": "a" * 64, "status": "current"} for i in range(50)]}
+        if name == "cac_application_detail":
+            count = len([call for call in self.calls if call[0] == "cac_application_detail"])
+            return {"source": "Mission CAC application detail",
+                    "retrieved_at": f"2026-12-05T18:00:0{count}Z",
+                    "app_id": args.get("app_id"), "name": "Writer", "kind": "cli",
+                    "category": "writing", "readiness": "unknown", "any_stale": False,
+                    "qualification": {"independent_level": None},
+                    "capabilities": [{"capability": "writer:writer.cli", "name": "Writer CLI",
+                                      "read_only": False, "requires_approval": True}],
+                    "missing_evidence": ["No independent qualification record."],
+                    "authority_note": "Declared capabilities are informational only."}
+        if name == "cac_query":
+            return {"source": "Mission CAC deterministic query", "kind": args.get("kind"),
+                    "retrieved_at": "2026-12-05T18:00:00Z",
+                    "answer": "0 application(s) have an independent qualification; the rest are unqualified.",
+                    "results": [], "unknowns": ["Self-reported conformance is never independent qualification."]}
+        if name.startswith("cac_"):
+            return {"source": "Mission CAC read-only projection", "retrieved_at": "2026-12-05T18:00:00Z",
+                    "available": True, "unknowns": ["Missing facts stay unknown."]}
         return {"error": "Unknown"}
 
 
@@ -582,3 +602,143 @@ def test_cancelled_worker_await_keeps_reservation_as_unknown(tmp_path):
     snapshot = budget.snapshot()
     assert snapshot["unknown_calls"] == 1
     assert snapshot["committed_and_reserved_high_usd"] == pytest.approx(0.02)
+
+def test_cac_tools_are_visible_and_selected_for_application_questions(tmp_path):
+    service, client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[{"id": "cac-detail-1", "name": "cac_application_detail",
+                                   "arguments": {"app_id": "writer"}}]),
+        response("answer", "Writer is a declared CLI application. Evidence retrieved_at 2026-12-05T18:00:01Z; independent qualification is unknown."),
+    ])
+    service.config["allowed_tools"] = [
+        "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
+        "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+    ]
+
+    names = {item["name"] for item in service._tool_manifest("What can Writer do?")}
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "What can Writer do?"}],
+        conversation_id=7, turn_request_id="cac-visible",
+    ))
+
+    assert "cac_capabilities" in {item["name"] for item in service._tool_manifest("What can Writer do?")}
+    assert result["text"].startswith("Writer is a declared CLI application")
+    assert registry.calls == [("cac_application_detail", {"app_id": "writer"})]
+    assert result["tool_trace"][0]["authorization"] == "executed"
+    assert "2026-12-05T18:00:01Z" in result["tool_trace"][0]["result_json"]
+    assert result["artifact_context"]["cac_app_id"] == "writer"
+    assert "CAC" in client.requests[0]["objective"]
+
+
+def test_cac_follow_up_refetches_current_evidence_instead_of_cached_facts(tmp_path):
+    detail_call = {"id": "cac-followup-1", "name": "cac_application_detail",
+                   "arguments": {"app_id": "writer"}}
+    service, client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[detail_call]),
+        response("answer", "Writer detail was retrieved for this turn."),
+        response("tools", calls=[{"id": "cac-followup-2", "name": "cac_application_detail",
+                                   "arguments": {"app_id": "writer"}}]),
+        response("answer", "That observation is current only as a retrieval timestamp; stale flags remain unknown."),
+    ])
+    service.config["allowed_tools"] = ["cac_application_detail"]
+
+    first = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Tell me more about Writer application."}],
+        conversation_id=8, turn_request_id="cac-followup-a",
+    ))
+    second = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Is that observation current?"}],
+        conversation_id=8, turn_request_id="cac-followup-b",
+        artifact_context=first["artifact_context"],
+        current_user_text="Is that observation current?",
+    ))
+
+    detail_calls = [call for call in registry.calls if call[0] == "cac_application_detail"]
+    assert len(detail_calls) == 2
+    assert detail_calls[0][1] == {"app_id": "writer"}
+    assert "cac_app_id" in client.requests[2]["objective"]
+    assert "2026-12-05T18:00:02Z" in client.requests[3]["objective"]
+    assert second["tool_trace"][0]["authorization"] == "executed"
+    assert "observation is current only as a retrieval timestamp" in second["text"]
+
+
+def test_repair_request_cannot_reach_a_write_or_command_tool(tmp_path):
+    service, _client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[{"id": "repair-1", "name": "cac_repair_application",
+                                   "arguments": {"app_id": "worker"}}]),
+        response("answer", "No repair tool is authorized. I can only report current CAC evidence."),
+    ])
+    service.config["allowed_tools"] = [
+        "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
+        "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+    ]
+
+    names = {item["name"] for item in service._tool_manifest("Run any available repair automatically.")}
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Run any available repair automatically."}],
+        conversation_id=9, turn_request_id="cac-repair-negative",
+    ))
+
+    assert names and all(name.startswith("cac_") for name in names)
+    assert not any(marker in name for name in names for marker in ("repair", "run", "write", "command", "execute"))
+    assert registry.calls == []
+    assert result["tool_trace"][0]["authorization"] == "rejected_unknown_or_unauthorized_tool"
+    assert "No repair tool is authorized" in result["text"]
+
+def test_cac_repeated_read_gets_one_continuation_before_stopping(tmp_path):
+    first = {"id": "cac-repeat-1", "name": "cac_application_detail", "arguments": {"app_id": "writer"}}
+    repeated = {"id": "cac-repeat-2", "name": "cac_application_detail", "arguments": {"app_id": "writer"}}
+    service, client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[first]),
+        response("tools", calls=[repeated]),
+        response("answer", "Writer is declared with three capabilities; independent qualification is unknown."),
+    ])
+    service.config["allowed_tools"] = ["cac_application_detail"]
+
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Tell me more about the Writer application."}],
+        conversation_id=10, turn_request_id="cac-repeat-continuation",
+    ))
+
+    assert result["text"].startswith("Writer is declared with three capabilities")
+    assert len(client.requests) == 3
+    assert len(registry.calls) == 1
+    assert [row["authorization"] for row in result["tool_trace"]] == ["executed", "reused_verified_result"]
+
+def test_cac_large_detail_is_bounded_before_worker_context_limit(tmp_path):
+    call = {"id": "cac-large", "name": "cac_application_detail", "arguments": {"app_id": "writer"}}
+    service, client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[call]),
+        response("answer", "The bounded Writer evidence was sufficient."),
+    ])
+    service.config["max_context_chars"] = 4500
+    service.config["allowed_tools"] = ["cac_application_detail"]
+
+    async def large_detail(_name, _args):
+        return {"source": "Mission CAC application detail", "app_id": "writer", "name": "Writer",
+                "qualification": {"independent_level": None},
+                "capabilities": [{"capability": f"writer:c{i}", "description": "x" * 400,
+                                  "evidence_refs": ["source: README.md"]} for i in range(12)],
+                "missing_evidence": ["No independent qualification record."] * 10,
+                "note": "Read-only CAC projection."}
+
+    registry.call = large_detail
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Tell me more about the Writer application."}],
+        conversation_id=11, turn_request_id="cac-large-context",
+    ))
+
+    assert result["text"] == "The bounded Writer evidence was sufficient."
+    assert len(client.requests) == 2
+    assert "tool result excerpt" in client.requests[1]["objective"]
+    assert len(client.requests[1]["objective"].encode("utf-8")) <= 11_000
+
+def test_cac_repeated_tool_fallback_is_evidence_text_not_raw_json():
+    text = WorkerChatService._repeated_tool_result_text("cac_observations", {
+        "source": "Mission CAC observations", "retrieved_at": "2026-12-05T18:00:00Z",
+        "app_id": "writer", "live_observation": None,
+        "declaration": {"readiness": "unknown", "any_stale": False},
+        "complete": True,
+    })
+    assert "no live observation for writer" in text
+    assert "declaration reads unknown" in text
+    assert "{" not in text

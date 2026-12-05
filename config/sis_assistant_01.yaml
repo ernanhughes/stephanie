@@ -85,6 +85,15 @@ chat_runtime:
       - mission_generate_review_studio_alternatives
       - mission_critique_review_studio_candidate
       - mission_retain_pending_review_studio_proposal
+      # Read-only Cultivation Application Contract (CAC) ecosystem surface.
+      - cac_list_applications
+      - cac_ecosystem_summary
+      - cac_application_detail
+      - cac_capabilities
+      - cac_observations
+      - cac_dependencies
+      - cac_query
+      - cac_blockers
 
 mission_context:
   enabled: true
