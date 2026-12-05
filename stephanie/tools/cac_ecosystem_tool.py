@@ -446,6 +446,7 @@ def _matrix_observation_view(value: Any, *, include_dimensions: bool = True,
         "readiness": _text(row.get("readiness"), 40) or "unknown",
         "observed_at": _text(row.get("observed_at"), 80),
         "reason": _text(row.get("reason"), 160),
+        "health_evidenced": bool(row.get("health_evidenced")),
         "mechanism_count": len(row.get("mechanisms") or []),
         "mechanisms": [item for item in mechanisms if item],
     }
@@ -849,10 +850,6 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                 "unknowns": unknowns,
             }
         else:
-            readiness_counts: dict[str, int] = {}
-            for row in declared_all.values():
-                key = str(row.get("readiness") or "unknown")
-                readiness_counts[key] = readiness_counts.get(key, 0) + 1
             summary = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
             state_counts = summary.get("states") if isinstance(summary.get("states"), dict) else {}
             class_counts = summary.get("classifications") if isinstance(summary.get("classifications"), dict) else {}
@@ -872,6 +869,7 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                     _text(row.get("app_id"), 120),
                     _text(row.get("state"), 40) or "unknown",
                     _text(row.get("readiness"), 40) or "unknown",
+                    bool(row.get("health_evidenced")),
                     error_count,
                     len(unsupported),
                 ])
@@ -890,7 +888,7 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
             app_rows.sort(key=lambda item: str(item[0]))
             healthy_ids = [item[0] for item in app_rows if item[2] == "healthy"]
             degraded_ids = [item[0] for item in app_rows if item[2] == "degraded"]
-            error_ids = [item[0] for item in app_rows if item[3]]
+            error_ids = [item[0] for item in app_rows if item[4]]
             result = {
                 "source": "Mission CAC observations",
                 "observed_at": _text(raw.get("observed_at"), 80),
@@ -899,6 +897,8 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                     "eligible_applications": summary.get("eligible_applications"),
                     "observed_applications": summary.get("observed_applications"),
                     "coverage_pct": summary.get("coverage_pct"),
+                    "health_evidenced_applications": summary.get("health_evidenced_applications"),
+                    "health_coverage_pct": summary.get("health_coverage_pct"),
                     "states": state_counts,
                     "classifications": class_counts,
                     "mechanisms": mechanism_counts,
@@ -907,26 +907,20 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                         "applications_with_unsupported_dimensions"),
                     "unsupported_entries": unsupported_total,
                 },
-                "applications_columns": ["app_id", "state", "readiness", "error_count", "unsupported_count"],
+                "applications_columns": ["app_id", "state", "readiness", "health_evidenced",
+                                         "error_count", "unsupported_count"],
                 "applications": app_rows,
                 "healthy_app_ids": healthy_ids,
                 "degraded_app_ids": degraded_ids,
                 "error_app_ids": error_ids,
                 "mechanism_failures": failures[:12],
-                "declaration_readiness_counts": readiness_counts,
-                "declaration_stale_app_ids": [
-                    key for key, row in declared_all.items() if row.get("any_stale")
-                ][:40],
                 "observation_note": (
                     "Live readiness comes from registered Mission mechanisms "
                     "(HTTP/CLI/artifact/ledger/library/event). Mechanism failure is not application "
-                    "failure; library identity is not process health."
+                    "failure; library identity is not process health. Observation coverage is not "
+                    "health coverage."
                 ),
                 "note": "The matrix is separate from manifest declarations. Unknown is not proof of failure.",
-                "unknowns": [
-                    "Observed readiness may be unknown even when an application is observed.",
-                    "Some dimensions are unsupported by the registered mechanisms.",
-                ],
             }
         return _bounded(result, identity=["source", "observed_at", "retrieved_at", "app_id",
                                           "live_observation", "coverage", "applications",

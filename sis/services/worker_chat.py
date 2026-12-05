@@ -783,6 +783,7 @@ class WorkerChatService:
                     f"declared readiness={result.get('declared_readiness', 'unknown')}; "
                     f"observed readiness={result.get('observed_readiness', 'unknown')}; "
                     f"observation state={result.get('observation_state', 'not_observed')}; "
+                    f"health_evidenced={live.get('health_evidenced')}; "
                     f"mechanism errors={len(live_errors)}; unsupported dimensions={len(live_unsupported)}; "
                     f"stale={result.get('any_stale')}; declared dimensions: {dimension_text or 'unknown'}. "
                     f"Independent qualification={qualification.get('independent_level')} "
@@ -815,6 +816,7 @@ class WorkerChatService:
                 unsupported = [item for item in (live.get("unsupported") or []) if isinstance(item, dict)]
                 return (f"Mission CAC observation for {app_id}: classification={live.get('classification')}, "
                         f"state={live.get('state')}, observed readiness={live.get('readiness')}, "
+                        f"health_evidenced={live.get('health_evidenced')}, "
                         f"observed at {live.get('observed_at')}. Mechanisms: {mechanism_text or 'none'}. "
                         f"Mechanism errors={len(errors)}; unsupported dimensions={len(unsupported)}. "
                         f"The manifest declaration reads {declared.get('readiness', 'unknown')} "
@@ -830,9 +832,12 @@ class WorkerChatService:
             failures = result.get("mechanism_failures") if isinstance(result.get("mechanism_failures"), list) else []
             return (f"Mission CAC observation coverage at {stamp}: observed "
                     f"{coverage.get('observed_applications')}/{coverage.get('eligible_applications')} "
-                    f"({coverage.get('coverage_pct')}%); healthy={', '.join(healthy) or 'none'}; "
+                    f"({coverage.get('coverage_pct')}%); health-evidenced "
+                    f"{coverage.get('health_evidenced_applications')}/{coverage.get('eligible_applications')} "
+                    f"({coverage.get('health_coverage_pct')}%); healthy={', '.join(healthy) or 'none'}; "
                     f"degraded={', '.join(degraded) or 'none'}; mechanism failures={len(failures)}. "
-                    "A mechanism failure is not an application failure, and library identity is not process health.")
+                    "Observation coverage is not health coverage; a mechanism failure is not an application "
+                    "failure, and library identity is not process health.")
         if name == "cac_dependencies":
             if result.get("app_id"):
                 outgoing = result.get("depends_on") if isinstance(result.get("depends_on"), list) else []

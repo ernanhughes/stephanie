@@ -271,7 +271,7 @@ def _matrix_fixture():
     check = {
         "app_id": "check", "classification": "multiple", "state": "cached",
         "reason": None, "observed_at": "2026-12-05T19:12:43.080515Z",
-        "readiness": "healthy",
+        "readiness": "healthy", "health_evidenced": True,
         "dimensions": {
             "infrastructure": {"status": "healthy", "observed_at": "2026-12-05T19:12:43.080515Z", "stale": False},
             "functional": {"status": "healthy", "observed_at": "2026-12-05T19:12:43.080515Z", "stale": False},
@@ -303,6 +303,7 @@ def _matrix_fixture():
     reader = {
         "app_id": "reader", "classification": "multiple", "state": "cached",
         "reason": None, "observed_at": "2026-12-05T19:12:47.960588Z", "readiness": "unknown",
+        "health_evidenced": False,
         "dimensions": {"infrastructure": {"status": "unknown"}, "functional": {"status": "unsupported"},
                        "operational": {"status": "unsupported"}, "quality": {"status": "unknown"},
                        "purpose": {"status": "unknown"}},
@@ -326,6 +327,7 @@ def _matrix_fixture():
     ai = {
         "app_id": "ai", "classification": "library", "state": "current",
         "reason": None, "observed_at": "2026-12-05T19:12:39.374860Z", "readiness": "unknown",
+        "health_evidenced": False,
         "dimensions": {"infrastructure": {"status": "unknown"}, "functional": {"status": "unsupported"},
                        "operational": {"status": "unsupported"}, "quality": {"status": "unknown"},
                        "purpose": {"status": "unknown"}},
@@ -358,6 +360,7 @@ def _matrix_response():
                      "ai": {"readiness": "unknown", "any_stale": False}},
         "matrix": [check, reader, ai],
         "summary": {"eligible_applications": 3, "observed_applications": 3, "coverage_pct": 100.0,
+                    "health_evidenced_applications": 1, "health_coverage_pct": 33.3,
                     "states": {"current": 1, "cached": 2}, "classifications": {"library": 1, "multiple": 2},
                     "mechanisms": {"library": 3, "http": 1, "cli": 2, "artifact": 1, "ledger": 1, "event": 0},
                     "applications_with_errors": 1, "applications_with_unsupported_dimensions": 2},
@@ -372,6 +375,7 @@ def test_observations_matrix_surfaces_check_cli_ledger_artifact_and_library(monk
     assert live["classification"] == "multiple"
     assert live["state"] == "cached"
     assert live["readiness"] == "healthy"
+    assert live["health_evidenced"] is True
     assert result["observed_readiness"] == "healthy"
     assert {item["transport"] for item in live["mechanisms"]} == {"cli", "artifact", "ledger", "library"}
     assert result["declared_readiness"] == "unknown"
@@ -398,6 +402,7 @@ def test_observations_matrix_does_not_present_library_identity_as_healthy(monkey
     result = asyncio.run(cac.cac_observations({"app_id": "ai"}))
     assert result["live_observation"]["classification"] == "library"
     assert result["live_observation"]["readiness"] == "unknown"
+    assert result["live_observation"]["health_evidenced"] is False
     assert result["live_observation"]["mechanisms"][0]["transport"] == "library"
     assert result["observed_readiness"] != "healthy"
     assert "unknown" in result["unknowns"][0].lower()
@@ -408,8 +413,12 @@ def test_observations_matrix_coverage_is_bounded_and_keeps_failures(monkeypatch)
     result = asyncio.run(cac.cac_observations({}))
     assert result["coverage"]["eligible_applications"] == 3
     assert result["coverage"]["observed_applications"] == 3
-    assert result["applications_columns"] == ["app_id", "state", "readiness", "error_count", "unsupported_count"]
-    assert ["check", "cached", "healthy", 0, 0] in result["applications"]
+    assert result["coverage"]["health_evidenced_applications"] == 1
+    assert result["coverage"]["health_coverage_pct"] == 33.3
+    assert result["applications_columns"] == [
+        "app_id", "state", "readiness", "health_evidenced", "error_count", "unsupported_count"
+    ]
+    assert ["check", "cached", "healthy", True, 0, 0] in result["applications"]
     assert result["healthy_app_ids"] == ["check"]
     assert result["error_app_ids"] == ["reader"]
     assert result["mechanism_failures"][0]["mechanism"] == "reader.http.health"
@@ -442,6 +451,7 @@ def test_application_detail_keeps_declaration_and_live_matrix_separate(monkeypat
     assert result["observed_readiness"] == "healthy"
     assert result["observation_state"] == "cached"
     assert result["live_observation"]["classification"] == "multiple"
+    assert result["live_observation"]["health_evidenced"] is True
     assert result["live_observation"]["mechanisms"]
     assert result["capabilities"][0]["capability"] == "check:check.run"
     assert result["declared_source_revision"] == "declared-rev"
