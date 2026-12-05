@@ -263,6 +263,187 @@ def test_query_explains_available_is_not_live_health(monkeypatch):
         "provenance": "declared observation blocks",
     })
     result = asyncio.run(cac.cac_query({"kind": "available"}))
-    assert "does not probe live services" in result["interpretation"]
+    assert "not the live mechanism matrix" in result["interpretation"]
     assert result["results"] == []
     assert result["unknowns"]
+
+def _matrix_fixture():
+    check = {
+        "app_id": "check", "classification": "multiple", "state": "cached",
+        "reason": None, "observed_at": "2026-12-05T19:12:43.080515Z",
+        "readiness": "healthy",
+        "dimensions": {
+            "infrastructure": {"status": "healthy", "observed_at": "2026-12-05T19:12:43.080515Z", "stale": False},
+            "functional": {"status": "healthy", "observed_at": "2026-12-05T19:12:43.080515Z", "stale": False},
+            "operational": {"status": "healthy", "observed_at": "2026-12-05T19:12:43.080515Z", "stale": False},
+            "quality": {"status": "unknown"},
+            "purpose": {"status": "unknown"},
+        },
+        "mechanisms": [
+            {"observer_id": "check.cli.capabilities", "transport": "cli", "label": "Check CLI capabilities",
+             "state": "cached", "observed_at": "2026-12-05T19:12:43.080515Z", "freshness": {"state": "current"}},
+            {"observer_id": "check.cli.status", "transport": "cli", "label": "Check CLI status",
+             "state": "cached", "observed_at": "2026-12-05T19:12:43.080103Z", "freshness": {"state": "current"}},
+            {"observer_id": "check.artifact.report", "transport": "artifact", "label": "Check report",
+             "state": "cached", "observed_at": "2026-12-04T03:35:09.257440Z", "freshness": {"state": "current"}},
+            {"observer_id": "check.ledger.findings", "transport": "ledger", "label": "Check ledger",
+             "state": "cached", "observed_at": "2026-12-05T19:12:43.046603Z", "freshness": {"state": "current"}},
+            {"observer_id": "check.library", "transport": "library", "label": "check package identity",
+             "state": "cached", "observed_at": "2026-12-05T19:12:39.374860Z", "freshness": {"state": "current"}},
+        ],
+        "errors": [], "unsupported": [], "problems": [],
+        "source_checkout": {"available": True, "is_git": True, "revision": "0df1fa7", "branch": "main",
+                            "dirty": False, "observed_at": "2026-12-05T19:12:02.314277Z",
+                            "manifest_revision": "aeff74c", "revision_matches_manifest": False,
+                            "stale_manifest_evidence": True},
+        "runtime_identity": {},
+    }
+    reader_error = {"kind": "unavailable", "detail": "observation unavailable: URLError",
+                    "http_status": None, "mechanism": "reader.http.health", "transport": "http"}
+    reader = {
+        "app_id": "reader", "classification": "multiple", "state": "cached",
+        "reason": None, "observed_at": "2026-12-05T19:12:47.960588Z", "readiness": "unknown",
+        "dimensions": {"infrastructure": {"status": "unknown"}, "functional": {"status": "unsupported"},
+                       "operational": {"status": "unsupported"}, "quality": {"status": "unknown"},
+                       "purpose": {"status": "unknown"}},
+        "mechanisms": [
+            {"observer_id": "reader.http.health", "transport": "http", "label": "Reader health",
+             "state": "failed", "observed_at": "2026-12-05T19:12:47.960588Z",
+             "error": {"kind": "unavailable", "detail": "observation unavailable: URLError"}},
+            {"observer_id": "reader.library", "transport": "library", "label": "reader package identity",
+             "state": "cached", "observed_at": "2026-12-05T19:12:39.374860Z", "freshness": {"state": "current"}},
+        ],
+        "errors": [reader_error],
+        "unsupported": [{"dimension": "functional", "mechanism": None, "reason": "unsupported dimension"},
+                        {"dimension": "operational", "mechanism": None, "reason": "unsupported dimension"}],
+        "problems": [{"id": "observation-mechanism:reader.http.health", "kind": "observation_mechanism",
+                      "severity": "low", "status": "observation_failed", "summary": "Observation mechanism failed"}],
+        "source_checkout": {"available": True, "is_git": True, "revision": "229c00f", "branch": "main",
+                            "dirty": True, "manifest_revision": "229c00f",
+                            "revision_matches_manifest": True},
+        "runtime_identity": {},
+    }
+    ai = {
+        "app_id": "ai", "classification": "library", "state": "current",
+        "reason": None, "observed_at": "2026-12-05T19:12:39.374860Z", "readiness": "unknown",
+        "dimensions": {"infrastructure": {"status": "unknown"}, "functional": {"status": "unsupported"},
+                       "operational": {"status": "unsupported"}, "quality": {"status": "unknown"},
+                       "purpose": {"status": "unknown"}},
+        "mechanisms": [{"observer_id": "ai.library", "transport": "library", "label": "ai package identity",
+                        "state": "current", "observed_at": "2026-12-05T19:12:39.374860Z",
+                        "freshness": {"state": "current"}}],
+        "errors": [], "unsupported": [{"dimension": "functional", "mechanism": None, "reason": "unsupported dimension"},
+                                      {"dimension": "operational", "mechanism": None, "reason": "unsupported dimension"}],
+        "source_checkout": {"available": True, "is_git": True, "revision": "afb9f417", "branch": "main",
+                            "dirty": False},
+        "runtime_identity": {"kind": "library", "declared_version": "0.2.0", "installed_version": None,
+                             "module_spec": {"checked": True, "importable": False,
+                                             "reason": "no module spec found; module body was not imported"}},
+    }
+    return check, reader, ai
+
+
+def _matrix_response():
+    check, reader, ai = _matrix_fixture()
+    return {
+        "available": True,
+        "observed_at": "2026-12-05T19:12:50Z",
+        "observed": {"worker": {"status": "healthy", "http_status": 200,
+                                "observed_at": "2026-12-05T19:12:48Z", "surface": "http://127.0.0.1:7317/health"},
+                     "reader": {"status": "unknown", "http_status": None,
+                                "observed_at": "2026-12-05T19:12:47Z", "reason": "observation unavailable: URLError",
+                                "surface": "http://127.0.0.1:8001/health"}},
+        "declared": {"check": {"readiness": "unknown", "any_stale": False},
+                     "reader": {"readiness": "unknown", "any_stale": False},
+                     "ai": {"readiness": "unknown", "any_stale": False}},
+        "matrix": [check, reader, ai],
+        "summary": {"eligible_applications": 3, "observed_applications": 3, "coverage_pct": 100.0,
+                    "states": {"current": 1, "cached": 2}, "classifications": {"library": 1, "multiple": 2},
+                    "mechanisms": {"library": 3, "http": 1, "cli": 2, "artifact": 1, "ledger": 1, "event": 0},
+                    "applications_with_errors": 1, "applications_with_unsupported_dimensions": 2},
+        "note": "Matrix fixture",
+    }
+
+
+def test_observations_matrix_surfaces_check_cli_ledger_artifact_and_library(monkeypatch):
+    monkeypatch.setattr(cac.CacMissionClient, "observations", lambda self: _matrix_response())
+    result = asyncio.run(cac.cac_observations({"app_id": "check"}))
+    live = result["live_observation"]
+    assert live["classification"] == "multiple"
+    assert live["state"] == "cached"
+    assert live["readiness"] == "healthy"
+    assert result["observed_readiness"] == "healthy"
+    assert {item["transport"] for item in live["mechanisms"]} == {"cli", "artifact", "ledger", "library"}
+    assert result["declared_readiness"] == "unknown"
+    assert result["observation_state"] == "cached"
+    assert "mechanism failure is not an application failure" in result["observation_note"].lower()
+    assert result["live_observation"]["source_checkout"]["revision"] == "0df1fa7"
+
+
+def test_observations_matrix_separates_reader_mechanism_failure_and_library_identity(monkeypatch):
+    monkeypatch.setattr(cac.CacMissionClient, "observations", lambda self: _matrix_response())
+    result = asyncio.run(cac.cac_observations({"app_id": "reader"}))
+    live = result["live_observation"]
+    transports = {item["transport"]: item for item in live["mechanisms"]}
+    assert transports["http"]["state"] == "failed"
+    assert transports["library"]["state"] == "cached"
+    assert live["errors"] and live["errors"][0]["mechanism"] == "reader.http.health"
+    assert {item["dimension"] for item in live["unsupported"]} == {"functional", "operational"}
+    assert "library identity is not process health" in result["observation_note"].lower()
+    assert result["legacy_http_observation"]["status"] == "unknown"
+
+
+def test_observations_matrix_does_not_present_library_identity_as_healthy(monkeypatch):
+    monkeypatch.setattr(cac.CacMissionClient, "observations", lambda self: _matrix_response())
+    result = asyncio.run(cac.cac_observations({"app_id": "ai"}))
+    assert result["live_observation"]["classification"] == "library"
+    assert result["live_observation"]["readiness"] == "unknown"
+    assert result["live_observation"]["mechanisms"][0]["transport"] == "library"
+    assert result["observed_readiness"] != "healthy"
+    assert "unknown" in result["unknowns"][0].lower()
+
+
+def test_observations_matrix_coverage_is_bounded_and_keeps_failures(monkeypatch):
+    monkeypatch.setattr(cac.CacMissionClient, "observations", lambda self: _matrix_response())
+    result = asyncio.run(cac.cac_observations({}))
+    assert result["coverage"]["eligible_applications"] == 3
+    assert result["coverage"]["observed_applications"] == 3
+    assert result["applications_columns"] == ["app_id", "state", "readiness", "error_count", "unsupported_count"]
+    assert ["check", "cached", "healthy", 0, 0] in result["applications"]
+    assert result["healthy_app_ids"] == ["check"]
+    assert result["error_app_ids"] == ["reader"]
+    assert result["mechanism_failures"][0]["mechanism"] == "reader.http.health"
+    assert len(json.dumps(result, ensure_ascii=False, separators=(",", ":"))) <= 7000
+    assert "mechanisms" not in result
+
+
+def test_application_detail_keeps_declaration_and_live_matrix_separate(monkeypatch):
+    check, _reader, _ai = _matrix_fixture()
+    raw = {
+        "summary": {"app_id": "check", "name": "Check", "kind": "cli", "readiness": "unknown"},
+        "observation": check,
+        "representations": {
+            "declaration": {"application": {"id": "check", "name": "Check", "kind": "cli",
+                                            "category": "engineering-review", "purpose": "Review"},
+                            "capabilities": [{"qualified_id": "check:check.run", "name": "Run Check",
+                                              "side_effects": "external", "read_only": False,
+                                              "requires_approval": True,
+                                              "evidence": [{"kind": "source", "detail": "README.md"}]}]},
+            "observation": {"readiness": "unknown", "any_stale": True,
+                            "source": {"branch": "main", "revision": "declared-rev"},
+                            "dimensions": {"infrastructure": {"status": "unknown", "stale": True}}},
+            "qualification": {"independent_level": None, "claimed_basis": "declared"},
+        },
+        "views": {"problems": [], "dependencies": []},
+    }
+    monkeypatch.setattr(cac.CacMissionClient, "application", lambda self, _app_id: raw)
+    result = asyncio.run(cac.cac_application_detail({"app_id": "check"}))
+    assert result["declared_readiness"] == "unknown"
+    assert result["observed_readiness"] == "healthy"
+    assert result["observation_state"] == "cached"
+    assert result["live_observation"]["classification"] == "multiple"
+    assert result["live_observation"]["mechanisms"]
+    assert result["capabilities"][0]["capability"] == "check:check.run"
+    assert result["declared_source_revision"] == "declared-rev"
+    assert result["live_observation"]["source_checkout"]["revision"] == "0df1fa7"
+    assert "observation_note" in result

@@ -739,6 +739,41 @@ def test_cac_repeated_tool_fallback_is_evidence_text_not_raw_json():
         "declaration": {"readiness": "unknown", "any_stale": False},
         "complete": True,
     })
-    assert "no live observation for writer" in text
+    assert "no observation-matrix row for writer" in text
     assert "declaration reads unknown" in text
     assert "{" not in text
+
+def test_cac_observation_matrix_continuation_stays_within_worker_context(tmp_path):
+    call = {"id": "cac-matrix", "name": "cac_observations", "arguments": {}}
+    service, client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[call]),
+        response("answer", "The matrix shows one healthy application and one mechanism failure."),
+    ])
+    service.config["max_context_chars"] = 4500
+    service.config["allowed_tools"] = ["cac_observations"]
+
+    async def matrix_result(_name, _args):
+        return {
+            "source": "Mission CAC observations", "retrieved_at": "2026-12-05T19:12:00Z",
+            "coverage": {"eligible_applications": 36, "observed_applications": 36,
+                         "coverage_pct": 100.0, "applications_with_errors": 3},
+            "applications_columns": ["app_id", "state", "readiness", "error_count", "unsupported_count"],
+            "applications": [[f"app-{i}", "cached", "healthy" if i == 0 else "unknown", 1 if i == 1 else 0, 1]
+                             for i in range(36)],
+            "healthy_app_ids": ["app-0"], "degraded_app_ids": [], "error_app_ids": ["app-1"],
+            "mechanism_failures": [{"app_id": "app-1", "mechanism": "reader.http.health",
+                                    "transport": "http", "kind": "unavailable",
+                                    "detail": "observation unavailable: URLError"}],
+            "observation_note": "Mechanism failure is not application failure.",
+            "complete": True,
+        }
+
+    registry.call = matrix_result
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": "Which applications are currently working?"}],
+        conversation_id=12, turn_request_id="cac-matrix-context",
+    ))
+
+    assert result["text"].startswith("The matrix shows")
+    assert "applications" in client.requests[1]["objective"]
+    assert len(client.requests[1]["objective"].encode("utf-8")) <= 11_000

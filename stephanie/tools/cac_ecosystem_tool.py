@@ -347,6 +347,129 @@ def _dimension_view(dim: Any) -> dict[str, Any]:
     }
 
 
+def _observation_error_view(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    return {
+        "kind": _text(value.get("kind"), 60),
+        "detail": _safe_ref(value.get("detail"), 200),
+        "http_status": value.get("http_status"),
+        "mechanism": _text(value.get("mechanism"), 160),
+        "transport": _text(value.get("transport"), 40),
+    }
+
+
+def _mechanism_view(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    freshness = value.get("freshness") if isinstance(value.get("freshness"), dict) else {}
+    fresh = {key: freshness[key] for key in
+             ("state", "fresh_until", "max_age_seconds", "data_state", "data_observed_at", "ttl_seconds")
+             if freshness.get(key) is not None}
+    result = {
+        "observer_id": _text(value.get("observer_id"), 160),
+        "transport": _text(value.get("transport"), 40),
+        "label": _text(value.get("label"), 160),
+        "state": _text(value.get("state"), 40) or "unknown",
+        "observed_at": _text(value.get("observed_at"), 80),
+        "age_seconds": value.get("age_seconds"),
+    }
+    if fresh:
+        result["freshness"] = fresh
+    error = _observation_error_view(value.get("error"))
+    if error:
+        result["error"] = error
+    errors = [_observation_error_view(item) for item in (value.get("errors") or [])[:4]
+              if isinstance(item, dict)]
+    if errors:
+        result["errors"] = errors
+    if value.get("reason"):
+        result["reason"] = _text(value.get("reason"), 160)
+    return result
+
+
+def _runtime_identity_view(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key in ("kind", "system", "version", "service_status", "declared_version",
+                "installed_version", "latest_run_id", "run_id", "package_kind", "url"):
+        if isinstance(value.get(key), (str, int, float, bool)):
+            result[key] = _text(value[key], 160)
+    module_spec = value.get("module_spec") if isinstance(value.get("module_spec"), dict) else {}
+    if module_spec:
+        result["module_spec"] = {key: module_spec[key] for key in ("checked", "importable", "reason")
+                                 if isinstance(module_spec.get(key), (str, int, float, bool))}
+        if result["module_spec"].get("reason"):
+            result["module_spec"]["reason"] = _text(result["module_spec"]["reason"], 160)
+    listener = value.get("listener") if isinstance(value.get("listener"), dict) else {}
+    if listener:
+        result["listener"] = {key: listener[key] for key in ("host", "port")
+                              if isinstance(listener.get(key), (str, int))}
+    executors = value.get("executors") if isinstance(value.get("executors"), list) else []
+    if executors:
+        result["executors"] = [_text(item, 80) for item in executors[:8] if isinstance(item, str)]
+    return result
+
+
+def _source_checkout_view(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    result = {key: value[key] for key in (
+        "available", "is_git", "revision", "branch", "dirty", "observed_at",
+        "identity_kind", "manifest_revision", "revision_matches_manifest",
+        "manifest_evidence_state", "revision_relation", "stale_manifest_evidence",
+    ) if value.get(key) is not None}
+    if value.get("error") is not None:
+        result["error"] = _safe_ref(value.get("error"), 200)
+    return result
+
+
+def _matrix_observation_view(value: Any, *, include_dimensions: bool = True,
+                              mechanism_limit: int = 8) -> dict[str, Any]:
+    """Compact one Mission observation-matrix row without losing mechanism facts."""
+    row = value if isinstance(value, dict) else {}
+    mechanisms = [_mechanism_view(item) for item in (row.get("mechanisms") or [])[:mechanism_limit]
+                  if isinstance(item, dict)]
+    errors = [_observation_error_view(item) for item in (row.get("errors") or [])[:8]
+              if isinstance(item, dict)]
+    unsupported = [
+        {"dimension": _text(item.get("dimension"), 40),
+         "mechanism": _text(item.get("mechanism"), 160),
+         "reason": _text(item.get("reason"), 160)}
+        for item in (row.get("unsupported") or [])[:10] if isinstance(item, dict)
+    ]
+    result: dict[str, Any] = {
+        "app_id": _text(row.get("app_id"), 120),
+        "classification": _text(row.get("classification"), 60) or "unknown",
+        "state": _text(row.get("state"), 40) or "unknown",
+        "readiness": _text(row.get("readiness"), 40) or "unknown",
+        "observed_at": _text(row.get("observed_at"), 80),
+        "reason": _text(row.get("reason"), 160),
+        "mechanism_count": len(row.get("mechanisms") or []),
+        "mechanisms": [item for item in mechanisms if item],
+    }
+    if errors:
+        result["errors"] = [item for item in errors if item]
+    if unsupported:
+        result["unsupported"] = unsupported
+    source_checkout = _source_checkout_view(row.get("source_checkout"))
+    if source_checkout:
+        result["source_checkout"] = source_checkout
+    runtime_identity = _runtime_identity_view(row.get("runtime_identity"))
+    if runtime_identity:
+        result["runtime_identity"] = runtime_identity
+    if include_dimensions:
+        dims = row.get("dimensions") if isinstance(row.get("dimensions"), dict) else {}
+        result["dimensions"] = {
+            name: {key: dims[name].get(key) for key in ("status", "observed_at", "stale", "reason")
+                   if dims[name].get(key) is not None}
+            for name in ("infrastructure", "functional", "operational", "quality", "purpose")
+            if isinstance(dims.get(name), dict)
+        }
+    return result
+
+
 def _qualification_view(value: Any) -> dict[str, Any]:
     row = value if isinstance(value, dict) else {}
     return {
@@ -495,7 +618,7 @@ async def cac_ecosystem_summary(params: dict[str, Any]) -> dict[str, Any]:
 
 @tool(ToolSpec(
     name="cac_application_detail", version="1.0.0",
-    summary="Read one CAC application's declaration, observations, qualification, capabilities, problems and declared dependencies. Separates declared facts from observations and missing evidence.",
+    summary="Read one CAC application's manifest declaration and its separate live Mission observation (registered HTTP/CLI/artifact/ledger/library/event mechanisms), plus qualification, capabilities, problems and dependencies. A mechanism failure is not an application failure; library identity is not process health.",
     input_schema={"type": "object", "properties": {
         "app_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,120}$", "description": "CAC application id from cac_list_applications, e.g. writer or worker."}},
         "required": ["app_id"], "additionalProperties": False},
@@ -508,9 +631,14 @@ async def cac_application_detail(params: dict[str, Any]) -> dict[str, Any]:
         raw = await to_thread(CacMissionClient().application, app_id)
         representations = raw.get("representations") if isinstance(raw.get("representations"), dict) else {}
         declaration = representations.get("declaration") if isinstance(representations.get("declaration"), dict) else {}
-        observation = representations.get("observation") if isinstance(representations.get("observation"), dict) else {}
+        declaration_observation = (
+            representations.get("observation") if isinstance(representations.get("observation"), dict) else {}
+        )
+        live_observation_raw = raw.get("observation") if isinstance(raw.get("observation"), dict) else {}
+        live_observation = (_matrix_observation_view(live_observation_raw, include_dimensions=False)
+                            if live_observation_raw else None)
         summary = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
-        dims = observation.get("dimensions") if isinstance(observation.get("dimensions"), dict) else {}
+        dims = declaration_observation.get("dimensions") if isinstance(declaration_observation.get("dimensions"), dict) else {}
         dimensions = {name: _dimension_view(dims.get(name)) for name in
                       ("infrastructure", "functional", "operational", "quality", "purpose")}
         apps = declaration.get("application") if isinstance(declaration.get("application"), dict) else {}
@@ -518,11 +646,17 @@ async def cac_application_detail(params: dict[str, Any]) -> dict[str, Any]:
         views = raw.get("views") if isinstance(raw.get("views"), dict) else {}
         problems = views.get("problems") if isinstance(views.get("problems"), list) else []
         dependencies = views.get("dependencies") if isinstance(views.get("dependencies"), list) else []
-        source = observation.get("source") if isinstance(observation.get("source"), dict) else {}
-        missing = [f"{name} observation is {dimensions[name]['status']}"
+        source = declaration_observation.get("source") if isinstance(declaration_observation.get("source"), dict) else {}
+        declared_readiness = _text(declaration_observation.get("readiness"), 40) or "unknown"
+        observed_readiness = _text(live_observation_raw.get("readiness"), 40) or "unknown"
+        missing = [f"declared {name} observation is {dimensions[name]['status']}"
                    for name in dimensions if dimensions[name]["status"] == "unknown"]
         if dimensions and any(dimensions[name]["stale"] for name in dimensions):
             missing.append("One or more declared observations are stale and were downgraded to unknown.")
+        if not live_observation:
+            missing.append("Mission returned no live observation matrix row for this application.")
+        elif observed_readiness == "unknown":
+            missing.append("Observed readiness is unknown; library identity is not process health.")
         qualification = _qualification_view(representations.get("qualification"))
         if qualification["independent_level"] is None:
             missing.append("No independent qualification record.")
@@ -537,9 +671,15 @@ async def cac_application_detail(params: dict[str, Any]) -> dict[str, Any]:
             "category": _text(apps.get("category") or summary.get("category"), 100),
             "purpose": _text(apps.get("purpose") or summary.get("purpose"), 180),
             "declared_participation": summary.get("declared_participation"),
+            # These are deliberately separate representations: the manifest
+            # declaration is not replaced by the live matrix observation.
+            "declared_readiness": declared_readiness,
+            "observed_readiness": observed_readiness,
+            "observation_state": _text(live_observation_raw.get("state"), 40) or "not_observed",
+            "live_observation": live_observation,
             "qualification": qualification,
-            "readiness": _text(observation.get("readiness"), 40) or "unknown",
-            "any_stale": bool(observation.get("any_stale")),
+            "readiness": declared_readiness,
+            "any_stale": bool(declaration_observation.get("any_stale")),
             "dimensions": dimensions,
             "declared_source_observed_at": _text(source.get("observed_at"), 80),
             "declared_source_revision": _text(source.get("revision"), 80),
@@ -553,12 +693,19 @@ async def cac_application_detail(params: dict[str, Any]) -> dict[str, Any]:
                 for row in dependencies[:2] if isinstance(row, dict)
             ],
             "missing_evidence": missing,
+            "observation_note": (
+                "Live observation comes from registered Mission mechanisms "
+                "(HTTP/CLI/artifact/ledger/library/event). A mechanism failure is not an "
+                "application failure, and library identity is not process health."
+            ),
             "authority_note": _AUTHORITY_NOTE,
             "note": _READ_NOTE,
         }
-        return _bounded(result, identity=["source", "retrieved_at", "app_id", "name", "readiness",
-                                          "any_stale", "qualification", "missing_evidence"],
-                        hint="Request cac_capabilities, cac_dependencies or cac_blockers for one app_id.")
+        return _bounded(result, identity=["source", "retrieved_at", "app_id", "name",
+                                          "declared_readiness", "observed_readiness",
+                                          "observation_state", "live_observation", "qualification",
+                                          "missing_evidence"],
+                        hint="Request cac_observations for the current matrix row or cac_capabilities for declarations.")
     except CacClientError as exc:
         return exc.as_result()
 
@@ -615,7 +762,7 @@ async def cac_capabilities(params: dict[str, Any]) -> dict[str, Any]:
 
 @tool(ToolSpec(
     name="cac_observations", version="1.0.0",
-    summary="Read Mission's current loopback health observations and keep them separate from stale manifest declarations. Missing or non-loopback surfaces stay unknown.",
+    summary="Read Mission's observation matrix from registered mechanisms (HTTP/CLI/artifact/ledger/library/event) plus legacy HTTP probes and manifest declarations. Mechanism failure is not application failure; library identity is not process health.",
     input_schema={"type": "object", "properties": {
         "app_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,120}$", "description": "CAC application id from cac_list_applications, e.g. writer or worker."}},
         "additionalProperties": False},
@@ -628,6 +775,13 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
         raw = await to_thread(CacMissionClient(timeout=25.0).observations)
         observed_raw = raw.get("observed") if isinstance(raw.get("observed"), dict) else {}
         declared_raw = raw.get("declared") if isinstance(raw.get("declared"), dict) else {}
+        matrix_raw = raw.get("matrix") if isinstance(raw.get("matrix"), list) else []
+        matrix_rows = [row for row in matrix_raw if isinstance(row, dict)]
+        matrix_by_id: dict[str, dict[str, Any]] = {}
+        for row in matrix_rows:
+            key = _text(row.get("app_id"), 120)
+            if key:
+                matrix_by_id[str(key).casefold()] = row
         observed_all: dict[str, dict[str, Any]] = {}
         for key, value in observed_raw.items():
             row = value if isinstance(value, dict) else {}
@@ -662,53 +816,137 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
         if app_id:
             observed_key, observed = lookup(observed_all)
             declared_key, declared = lookup(declared_all)
-            if observed_key is None and declared_key is None:
+            matrix_row = matrix_by_id.get(app_id.casefold())
+            if matrix_row is None and observed_key is None and declared_key is None:
                 raise CacClientError("CAC_APP_NOT_FOUND",
                                      "The requested application is not present in Mission CAC observations.")
+            live_view = _matrix_observation_view(matrix_row) if matrix_row else None
+            observed_readiness = (
+                str(live_view.get("readiness") if live_view else "")
+                or (str(observed.get("status")) if observed else "unknown")
+            )
+            unknowns: list[str] = []
+            if live_view is None:
+                unknowns.append("Mission returned no observation-matrix row; only legacy probe/declaration data is available.")
+            if observed_readiness == "unknown":
+                unknowns.append("Observed readiness is unknown; library identity is not process health.")
+            if live_view and live_view.get("errors"):
+                unknowns.append("One or more observation mechanisms failed; this is not by itself an application failure.")
+            if live_view and live_view.get("unsupported"):
+                unknowns.append("Some dimensions are unsupported by the registered mechanisms.")
             result = {
                 "source": "Mission CAC observations",
                 "observed_at": _text(raw.get("observed_at"), 80),
                 "retrieved_at": _utc_now(),
-                "app_id": observed_key or declared_key or app_id,
-                "live_observation": observed,
+                "app_id": (live_view or {}).get("app_id") or observed_key or declared_key or app_id,
+                "live_observation": live_view,
+                "legacy_http_observation": observed,
                 "declaration": declared,
-                "freshness": "live_probe" if observed and observed.get("status") != "unknown"
-                             else "unknown_or_unobserved",
-                "note": "A live observation is not the same as a manifest declaration. If no loopback health surface is registered, the live state remains unknown.",
-                "unknowns": [] if observed else ["No live observation surface is registered for this application."],
+                "declared_readiness": (declared or {}).get("readiness", "unknown"),
+                "observed_readiness": observed_readiness,
+                "observation_state": (live_view or {}).get("state", "not_observed"),
+                "freshness": (live_view or {}).get("state", "not_observed"),
+                "observation_note": (
+                    "Live observation is assembled from registered Mission mechanisms "
+                    "(HTTP/CLI/artifact/ledger/library/event). A mechanism failure is not an "
+                    "application failure, and library identity is not process health."
+                ),
+                "note": "The live matrix is separate from the manifest declaration; stale or unknown evidence is not a current claim.",
+                "unknowns": unknowns,
             }
         else:
             readiness_counts: dict[str, int] = {}
             for row in declared_all.values():
                 key = str(row.get("readiness") or "unknown")
                 readiness_counts[key] = readiness_counts.get(key, 0) + 1
+            summary = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
+            state_counts = summary.get("states") if isinstance(summary.get("states"), dict) else {}
+            class_counts = summary.get("classifications") if isinstance(summary.get("classifications"), dict) else {}
+            mechanism_counts = summary.get("mechanisms") if isinstance(summary.get("mechanisms"), dict) else {}
+            app_rows: list[list[Any]] = []
+            failures: list[dict[str, Any]] = []
+            seen_failures: set[tuple[str, str, str]] = set()
+            unsupported_total = 0
+            for row in matrix_rows:
+                row_errors = [item for item in (row.get("errors") or []) if isinstance(item, dict)]
+                mechanisms = [item for item in (row.get("mechanisms") or []) if isinstance(item, dict)]
+                mechanism_errors = [item.get("error") for item in mechanisms if isinstance(item.get("error"), dict)]
+                error_count = len(row_errors) + len(mechanism_errors)
+                unsupported = [item for item in (row.get("unsupported") or []) if isinstance(item, dict)]
+                unsupported_total += len(unsupported)
+                app_rows.append([
+                    _text(row.get("app_id"), 120),
+                    _text(row.get("state"), 40) or "unknown",
+                    _text(row.get("readiness"), 40) or "unknown",
+                    error_count,
+                    len(unsupported),
+                ])
+                for error in row_errors[:4]:
+                    key = (str(row.get("app_id") or ""), str(error.get("mechanism") or ""),
+                           str(error.get("detail") or ""))
+                    if key not in seen_failures:
+                        seen_failures.add(key)
+                        failures.append({
+                            "app_id": _text(row.get("app_id"), 120),
+                            "mechanism": _text(error.get("mechanism"), 160),
+                            "transport": _text(error.get("transport"), 40),
+                            "kind": _text(error.get("kind"), 60),
+                            "detail": _safe_ref(error.get("detail"), 160),
+                        })
+            app_rows.sort(key=lambda item: str(item[0]))
+            healthy_ids = [item[0] for item in app_rows if item[2] == "healthy"]
+            degraded_ids = [item[0] for item in app_rows if item[2] == "degraded"]
+            error_ids = [item[0] for item in app_rows if item[3]]
+            legacy_observations = {
+                key: {field: row.get(field) for field in ("status", "observed_at", "reason")
+                      if row.get(field) is not None}
+                for key, row in observed_all.items()
+            }
             result = {
                 "source": "Mission CAC observations",
                 "observed_at": _text(raw.get("observed_at"), 80),
                 "retrieved_at": _utc_now(),
-                "observed": observed_all,
-                # A catalogue-wide declaration map is too large for a model
-                # continuation. Return counts plus only the exceptions; the
-                # per-app branch retains the full declaration.
+                "coverage": {
+                    "eligible_applications": summary.get("eligible_applications"),
+                    "observed_applications": summary.get("observed_applications"),
+                    "coverage_pct": summary.get("coverage_pct"),
+                    "states": state_counts,
+                    "classifications": class_counts,
+                    "mechanisms": mechanism_counts,
+                    "applications_with_errors": summary.get("applications_with_errors"),
+                    "applications_with_unsupported_dimensions": summary.get(
+                        "applications_with_unsupported_dimensions"),
+                    "unsupported_entries": unsupported_total,
+                },
+                "applications_columns": ["app_id", "state", "readiness", "error_count", "unsupported_count"],
+                "applications": app_rows,
+                "healthy_app_ids": healthy_ids,
+                "degraded_app_ids": degraded_ids,
+                "error_app_ids": error_ids,
+                "mechanism_failures": failures[:12],
+                "legacy_observations": legacy_observations,
+                "declaration_readiness_counts": readiness_counts,
                 "declared": {
                     "count": len(declared_all),
                     "readiness_counts": readiness_counts,
                     "stale_app_ids": [key for key, row in declared_all.items() if row.get("any_stale")][:40],
-                    "non_unknown": [
-                        {"app_id": key, **{field: row[field] for field in ("readiness", "any_stale")
-                                           if field in row}}
-                        for key, row in declared_all.items() if row.get("readiness") != "unknown"
-                    ][:20],
                 },
-                "note": "Observed values are on-demand loopback probes. Declared values are manifest claims; an expired declaration is stale, not current.",
+                "observation_note": (
+                    "Live readiness comes from registered Mission mechanisms "
+                    "(HTTP/CLI/artifact/ledger/library/event). Mechanism failure is not application "
+                    "failure; library identity is not process health."
+                ),
+                "note": "The matrix is separate from manifest declarations. Unknown is not proof of failure.",
                 "unknowns": [
-                    "Only explicitly registered loopback surfaces are probed; all other live states are unknown.",
-                    "A declared healthy readiness is not a live observation.",
+                    "Observed readiness may be unknown even when an application is observed.",
+                    "Some dimensions are unsupported by the registered mechanisms.",
                 ],
             }
         return _bounded(result, identity=["source", "observed_at", "retrieved_at", "app_id",
-                                          "live_observation", "declaration", "freshness", "note"],
-                        hint="Request one app_id for a focused observation.")
+                                          "live_observation", "coverage", "applications",
+                                          "healthy_app_ids", "degraded_app_ids", "mechanism_failures",
+                                          "declaration", "observation_note", "note"],
+                        hint="Request one app_id for its full mechanism row.")
     except CacClientError as exc:
         return exc.as_result()
 
@@ -842,7 +1080,7 @@ async def cac_query(params: dict[str, Any]) -> dict[str, Any]:
             "note": "No model call, inference or execution is performed by this query. Declarations never authorize execution.",
         }
         if kind == "available":
-            result["interpretation"] = "This kind reads declared observation readiness. It does not probe live services; use cac_observations for current loopback health."
+            result["interpretation"] = "This kind reads declared observation readiness, not the live mechanism matrix. Use cac_observations for observed readiness and mechanism failures."
         if kind == "qualified":
             result["interpretation"] = "An empty result means no stored independent qualification, not that the application is unbuilt."
         if kind in {"governed", "capability"}:
