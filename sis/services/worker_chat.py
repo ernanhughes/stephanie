@@ -19,6 +19,10 @@ from stephanie.tools.protocol import registered_tools
 
 
 _CALL_ID = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+_ENVIRONMENT_CONDITION = re.compile(
+    r"(?i)\b(digital environment|environment condition|condition of my .*environment|"
+    r"what should (?:we|i) (?:be )?work(?:ing)? on|what to work on|work on today)\b"
+)
 _READ_ONLY_TOOL_NAMES = frozenset({
     "mission_resolve_registered_book",
     "mission_list_registered_books",
@@ -363,6 +367,8 @@ class WorkerChatService:
                 "observations", "observed", "stale", "blocker", "blockers",
                 "repair", "independently", "currently working", "working",
                 "what can", "what applications", "which applications",
+                "environment", "condition", "what should we work on",
+                "what should we be working on", "work on today",
             )
             # Only distinctive application names are intent signals. Common
             # words such as "check", "next" and "improve" remain manuscript
@@ -503,7 +509,9 @@ class WorkerChatService:
             "For follow-up questions, the saved artifact context is only a locator; re-read current source evidence before making claims. "
             "Use CAC tools for read-only ecosystem questions. Keep declaration, observation and qualification distinct; missing or stale evidence is unknown. "
             "cac_query available is declared readiness only; use cac_observations for live health. CAC observations cover registered HTTP/CLI/artifact/ledger/library/event mechanisms; a mechanism failure is not an application failure and library identity is not process health. "
-            "When reporting responses, state observation coverage separately from health-evidenced coverage; observation coverage is not health coverage. A declared capability is never permission to execute. "
+            "When reporting responses, state observation coverage separately from health-evidenced coverage; observation coverage is not health coverage. "
+            "For a question about the condition of the digital environment or what to work on, call cac_observations and cac_query kind=blockers (or cac_blockers for a named app) before recommending work. "
+            "Report both observation_coverage and health_evidenced_coverage explicitly, then separate observed deficiencies, missing evidence, and recommendations. A declared capability is never permission to execute. "
             "A CAC result with complete=true is sufficient: answer immediately and do not repeat that call. "
             "Never run, repair or modify an application. Cite app_id and observation time, and re-read on follow-up. "
             "Use Mission Review Studio tools for source-bound editorial alternatives and criticism. Retain a proposal only when the user explicitly asks to save or retain a chosen alternative; a retained proposal stays pending and is not approval to apply it. "
@@ -738,6 +746,108 @@ class WorkerChatService:
         return WorkerChatService._bounded_artifact_context(
             {key: val for key, val in updated.items() if val is not None}
         )
+
+    @staticmethod
+    def _is_environment_condition_question(user_text: str | None) -> bool:
+        return bool(_ENVIRONMENT_CONDITION.search(user_text or ""))
+
+    @staticmethod
+    def _environment_condition_answer(tool_trace: list[dict[str, Any]]) -> str | None:
+        """Format delivered CAC evidence when the model omits its coverage.
+
+        Uses only tool results already returned in this turn. It never invents a
+        healthy application, a blocker, or a repair outcome.
+        """
+        def result_for(name: str) -> dict[str, Any] | None:
+            for row in reversed(tool_trace):
+                if row.get("tool_name") != name:
+                    continue
+                try:
+                    value = json.loads(str(row.get("result_json") or ""))
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(value, dict) and not value.get("error"):
+                    return value
+            return None
+
+        observation = result_for("cac_observations")
+        if not observation or observation.get("app_id"):
+            return None
+        coverage = observation.get("coverage") if isinstance(observation.get("coverage"), dict) else {}
+        condition = (observation.get("environment_condition")
+                     if isinstance(observation.get("environment_condition"), dict) else {})
+        observation_coverage = observation.get("observation_coverage") or (
+            f"{coverage.get('observed_applications')}/{coverage.get('eligible_applications')} "
+            f"({coverage.get('coverage_pct')}%)"
+        )
+        health_coverage = observation.get("health_evidenced_coverage") or (
+            f"{coverage.get('health_evidenced_applications')}/{coverage.get('eligible_applications')} "
+            f"({coverage.get('health_coverage_pct')}%)"
+        )
+        blocker_query = result_for("cac_query")
+        if blocker_query and blocker_query.get("kind") != "blockers":
+            blocker_query = None
+        blocker_app = result_for("cac_blockers")
+        blocker_lines: list[str] = []
+        if blocker_query:
+            for row in (blocker_query.get("results") or [])[:8]:
+                if not isinstance(row, dict):
+                    continue
+                app_id = row.get("app_id") or "unknown"
+                problems = []
+                for problem in (row.get("problems") or [])[:4]:
+                    if isinstance(problem, dict):
+                        problems.append(str(problem.get("summary") or problem.get("id") or "").strip())
+                declared = row.get("declared_blockers") or []
+                if problems:
+                    blocker_lines.append(f"{app_id}: " + "; ".join(item for item in problems if item))
+                elif declared:
+                    blocker_lines.append(f"{app_id}: " + "; ".join(str(item) for item in declared[:3]))
+        elif blocker_app:
+            app_id = blocker_app.get("app_id") or "unknown"
+            problems = [
+                str(item.get("summary") or item.get("id") or "").strip()
+                for item in (blocker_app.get("problems") or [])[:6] if isinstance(item, dict)
+            ]
+            if problems:
+                blocker_lines.append(f"{app_id}: " + "; ".join(item for item in problems if item))
+
+        failure_ids = [str(item) for item in (observation.get("error_app_ids") or [])[:12]
+                       if isinstance(item, str)]
+        degraded_ids = [str(item) for item in (observation.get("degraded_app_ids") or [])[:12]
+                        if isinstance(item, str)]
+        observed_at = observation.get("observed_at") or "unknown time"
+        lines = [
+            f"Environment condition from Mission CAC (observed {observed_at}):",
+            f"- Observation coverage: {observation_coverage}. "
+            f"- Health-evidenced coverage: {health_coverage}. "
+            "Observation coverage is not health coverage.",
+            f"- Observed condition: {condition.get('healthy', 'unknown')} healthy, "
+            f"{condition.get('degraded', 'unknown')} degraded, "
+            f"{condition.get('unknown', 'unknown')} unknown across "
+            f"{condition.get('observed', 'unknown')} observed applications.",
+            f"- Observed deficiencies: {condition.get('mechanism_failure_applications', len(failure_ids))} "
+            f"application(s) with observation-mechanism errors"
+            + (f" ({', '.join(failure_ids)})" if failure_ids else "")
+            + f"; {condition.get('unsupported_applications', 'unknown')} with unsupported dimensions."
+            + (f" Degraded applications: {', '.join(degraded_ids)}." if degraded_ids else ""),
+            f"- Missing evidence: {condition.get('unknown', 'unknown')} application(s) have unknown "
+            "health readiness. Mechanism failure is not application failure; library identity is not process health.",
+        ]
+        if blocker_lines:
+            lines.append("- Reported blockers: " + " | ".join(blocker_lines))
+        elif blocker_query or blocker_app:
+            lines.append("- Reported blockers: none reported by the CAC blocker read.")
+        else:
+            lines.append("- Reported blockers: no CAC blocker result was retrieved in this turn.")
+        if blocker_lines:
+            lines.append("- Recommended work (recommendation, not approval): review the reported blocker "
+                         "evidence above before choosing repairs.")
+        else:
+            lines.append("- Recommended work (recommendation, not approval): investigate the degraded "
+                         "applications and failed observation mechanisms, then re-observe before choosing repairs.")
+        lines.append("No repair or command was executed by this read.")
+        return "\n".join(lines)
 
     @staticmethod
     def _cac_fallback_text(name: str, result: dict[str, Any]) -> str | None:
@@ -1108,6 +1218,42 @@ class WorkerChatService:
             # Continuations retain trusted instructions, the current user turn,
             # and the most recent bounded tool evidence within the objective cap.
             recent = self._bounded_messages(recent, context_limit)
+        if final_text and self._is_environment_condition_question(current_user_text):
+            # Ground the environment-condition answer in the delivered tool
+            # evidence if the model omits either coverage value or the reported
+            # blockers. This is a formatting fallback, not another inference.
+            observation_result = None
+            blocker_result = None
+            for row in reversed(tool_traces):
+                try:
+                    parsed = json.loads(str(row.get("result_json") or ""))
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(parsed, dict) or parsed.get("error"):
+                    continue
+                if row.get("tool_name") == "cac_observations" and not parsed.get("app_id"):
+                    observation_result = observation_result or parsed
+                if row.get("tool_name") == "cac_query" and parsed.get("kind") == "blockers":
+                    blocker_result = blocker_result or parsed
+            if observation_result:
+                coverage = observation_result.get("coverage") if isinstance(
+                    observation_result.get("coverage"), dict) else {}
+                observation_pct = str(coverage.get("coverage_pct"))
+                health_pct = str(coverage.get("health_coverage_pct"))
+                lower_answer = final_text.casefold()
+                has_observation = observation_pct in final_text or str(
+                    observation_result.get("observation_coverage") or "") in final_text
+                has_health = health_pct in final_text or str(
+                    observation_result.get("health_evidenced_coverage") or "") in final_text
+                has_blockers = (blocker_result is None
+                                or "blocker" in lower_answer
+                                or any(str(row.get("app_id") or "").casefold() in lower_answer
+                                       for row in (blocker_result.get("results") or [])
+                                       if isinstance(row, dict) and row.get("app_id")))
+                if not (has_observation and has_health and has_blockers):
+                    grounded = self._environment_condition_answer(tool_traces)
+                    if grounded:
+                        final_text = grounded
         if not final_text:
             final_text = "I could not produce a final answer within the configured conversation limits."
         budget = self.budget.snapshot()

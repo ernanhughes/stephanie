@@ -415,11 +415,17 @@ def test_observations_matrix_coverage_is_bounded_and_keeps_failures(monkeypatch)
     assert result["coverage"]["observed_applications"] == 3
     assert result["coverage"]["health_evidenced_applications"] == 1
     assert result["coverage"]["health_coverage_pct"] == 33.3
-    assert "1/3 health-evidenced" in result["coverage_statement"]
+    assert result["observation_coverage"] == "3/3 (100.0%)"
+    assert result["health_evidenced_coverage"] == "1/3 (33.3%)"
+    assert result["environment_condition"]["observed"] == 3
+    assert result["environment_condition"]["healthy"] == 1
+    assert result["environment_condition"]["health_evidenced"] == 1
+    assert "3 observed" in result["environment_condition"]["summary"]
+    assert "health evidence 1/3 (33.3%)" in result["environment_condition"]["summary"]
     assert result["applications_columns"] == [
-        "app_id", "state", "readiness", "health_evidenced", "error_count", "unsupported_count"
+        "app_id", "state", "readiness", "health_evidenced"
     ]
-    assert ["check", "cached", "healthy", True, 0, 0] in result["applications"]
+    assert ["check", "cached", "healthy", True] in result["applications"]
     assert result["healthy_app_ids"] == ["check"]
     assert result["error_app_ids"] == ["reader"]
     assert result["mechanism_failures"][0]["mechanism"] == "reader.http.health"

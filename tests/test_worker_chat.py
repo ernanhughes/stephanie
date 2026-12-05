@@ -793,3 +793,99 @@ def test_cac_named_application_subject_is_visible_without_common_word_false_posi
     edit_names = {item["name"] for item in service._tool_manifest("Improve this paragraph with alternatives")}
     assert "cac_application_detail" in check_names and "cac_observations" in check_names
     assert not any(name.startswith("cac_") for name in edit_names)
+
+def test_environment_condition_prompt_requires_coverage_and_blockers(tmp_path):
+    service, _client, _registry, _budget = build_service(tmp_path, [response("answer", "Ready.")])
+    question = "What is the condition of my digital environment, and what should we be working on today?"
+    service.config["allowed_tools"] = [
+        "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
+        "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+    ]
+    names = {item["name"] for item in service._tool_manifest(question)}
+    assert {"cac_observations", "cac_query"} <= names
+    objective = service._prompt(
+        [{"role": "system", "content": "Be evidence grounded."}, {"role": "user", "content": question}],
+        service._tool_manifest(question), artifact_context={}, investigation_id="AR-06-LOOP",
+        current_user_text=question,
+    )
+    assert "cac_query kind=blockers" in objective
+    assert "observation_coverage" in objective
+    assert "health_evidenced_coverage" in objective
+    assert "observed deficiencies" in objective
+    assert "missing evidence" in objective
+    assert "recommendations" in objective
+
+
+def test_environment_condition_fallback_formats_delivered_coverage_and_blockers():
+    observation = {
+        "source": "Mission CAC observations", "observed_at": "2026-12-05T23:00:00Z",
+        "coverage": {"eligible_applications": 36, "observed_applications": 36,
+                     "coverage_pct": 100.0, "health_evidenced_applications": 3,
+                     "health_coverage_pct": 8.3},
+        "observation_coverage": "36/36 (100.0%)",
+        "health_evidenced_coverage": "3/36 (8.3%)",
+        "environment_condition": {"observed": 36, "healthy": 0, "degraded": 3,
+                                   "unknown": 33, "health_evidenced": 3,
+                                   "mechanism_failure_applications": 3,
+                                   "unsupported_applications": 33},
+        "degraded_app_ids": ["alive", "stephanie", "writer"],
+        "error_app_ids": ["alive", "progress", "reader"],
+    }
+    blockers = {"kind": "blockers", "answer": "2 application(s) report blockers.",
+                "results": [{"app_id": "mission", "problems": [
+                    {"id": "mission-002", "summary": "HARNESS routes not loaded."}]}]}
+    text = WorkerChatService._environment_condition_answer([
+        {"tool_name": "cac_observations", "result_json": json.dumps(observation)},
+        {"tool_name": "cac_query", "result_json": json.dumps(blockers)},
+    ])
+    assert text
+    assert "36/36 (100.0%)" in text
+    assert "3/36 (8.3%)" in text
+    assert "observation coverage is not health coverage" in text.lower()
+    assert "mission-002" not in text and "HARNESS routes not loaded." in text
+    assert "recommended work" in text.lower()
+    assert "No repair or command was executed" in text
+
+
+def test_environment_condition_answer_is_grounded_even_if_model_denies_coverage(tmp_path):
+    question = "What is the condition of my digital environment, and what should we be working on today?"
+    service, _client, registry, _budget = build_service(tmp_path, [
+        response("tools", calls=[
+            {"id": "obs-1", "name": "cac_observations", "arguments": {}},
+            {"id": "block-1", "name": "cac_query", "arguments": {"kind": "blockers"}},
+        ]),
+        response("answer", "The supplied result does not give a coverage percentage."),
+    ])
+    service.config["allowed_tools"] = ["cac_observations", "cac_query"]
+
+    async def grounded_result(name, _args):
+        if name == "cac_observations":
+            return {
+                "source": "Mission CAC observations", "observed_at": "2026-12-05T23:00:00Z",
+                "coverage": {"eligible_applications": 36, "observed_applications": 36,
+                             "coverage_pct": 100.0, "health_evidenced_applications": 3,
+                             "health_coverage_pct": 8.3},
+                "observation_coverage": "36/36 (100.0%)",
+                "health_evidenced_coverage": "3/36 (8.3%)",
+                "environment_condition": {"observed": 36, "healthy": 0, "degraded": 3,
+                                           "unknown": 33, "health_evidenced": 3,
+                                           "mechanism_failure_applications": 3,
+                                           "unsupported_applications": 33},
+                "degraded_app_ids": ["alive", "stephanie", "writer"],
+                "error_app_ids": ["alive", "progress", "reader"],
+            }
+        return {"kind": "blockers", "answer": "1 application(s) report blockers.",
+                "results": [{"app_id": "mission", "problems": [
+                    {"id": "mission-002", "summary": "HARNESS routes not loaded."}]}]}
+
+    registry.call = grounded_result
+    result = asyncio.run(service.execute_turn(
+        messages=[{"role": "user", "content": question}],
+        conversation_id=13, turn_request_id="environment-grounded",
+        current_user_text=question,
+    ))
+
+    assert "36/36 (100.0%)" in result["text"]
+    assert "3/36 (8.3%)" in result["text"]
+    assert "HARNESS routes not loaded." in result["text"]
+    assert "does not give a coverage percentage" not in result["text"]

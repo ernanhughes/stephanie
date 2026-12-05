@@ -856,6 +856,7 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
             mechanism_counts = summary.get("mechanisms") if isinstance(summary.get("mechanisms"), dict) else {}
             app_rows: list[list[Any]] = []
             failures: list[dict[str, Any]] = []
+            error_ids: list[str] = []
             seen_failures: set[tuple[str, str, str]] = set()
             unsupported_total = 0
             for row in matrix_rows:
@@ -865,14 +866,15 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                 error_count = len(row_errors) + len(mechanism_errors)
                 unsupported = [item for item in (row.get("unsupported") or []) if isinstance(item, dict)]
                 unsupported_total += len(unsupported)
+                app_id_text = _text(row.get("app_id"), 120)
                 app_rows.append([
-                    _text(row.get("app_id"), 120),
+                    app_id_text,
                     _text(row.get("state"), 40) or "unknown",
                     _text(row.get("readiness"), 40) or "unknown",
                     bool(row.get("health_evidenced")),
-                    error_count,
-                    len(unsupported),
                 ])
+                if error_count:
+                    error_ids.append(app_id_text)
                 for error in row_errors[:4]:
                     key = (str(row.get("app_id") or ""), str(error.get("mechanism") or ""),
                            str(error.get("detail") or ""))
@@ -888,14 +890,31 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
             app_rows.sort(key=lambda item: str(item[0]))
             healthy_ids = [item[0] for item in app_rows if item[2] == "healthy"]
             degraded_ids = [item[0] for item in app_rows if item[2] == "degraded"]
-            error_ids = [item[0] for item in app_rows if item[4]]
             health_evidenced_count = summary.get("health_evidenced_applications")
             health_coverage_pct = summary.get("health_coverage_pct")
-            coverage_statement = (
-                f"{summary.get('observed_applications')}/{summary.get('eligible_applications')} observed "
-                f"({summary.get('coverage_pct')}%); {health_evidenced_count}/"
-                f"{summary.get('eligible_applications')} health-evidenced ({health_coverage_pct}%)"
-            )
+            readiness_counts = {}
+            for row in matrix_rows:
+                key = str(row.get("readiness") or "unknown")
+                readiness_counts[key] = readiness_counts.get(key, 0) + 1
+            observed_count = summary.get("observed_applications", len(matrix_rows))
+            eligible_count = summary.get("eligible_applications", len(matrix_rows))
+            observation_coverage = f"{observed_count}/{eligible_count} ({summary.get('coverage_pct')}%)"
+            health_coverage = f"{health_evidenced_count}/{eligible_count} ({health_coverage_pct}%)"
+            environment_condition = {
+                "observed": observed_count,
+                "healthy": readiness_counts.get("healthy", 0),
+                "degraded": readiness_counts.get("degraded", 0),
+                "unknown": readiness_counts.get("unknown", 0),
+                "health_evidenced": health_evidenced_count,
+                "mechanism_failure_applications": len(error_ids),
+                "unsupported_applications": summary.get("applications_with_unsupported_dimensions"),
+                "summary": (
+                    f"{observed_count} observed; {readiness_counts.get('healthy', 0)} healthy, "
+                    f"{readiness_counts.get('degraded', 0)} degraded, "
+                    f"{readiness_counts.get('unknown', 0)} unknown; "
+                    f"{len(error_ids)} with mechanism errors; health evidence {health_coverage}"
+                ),
+            }
             result = {
                 "source": "Mission CAC observations",
                 "observed_at": _text(raw.get("observed_at"), 80),
@@ -914,9 +933,10 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                         "applications_with_unsupported_dimensions"),
                     "unsupported_entries": unsupported_total,
                 },
-                "coverage_statement": coverage_statement,
-                "applications_columns": ["app_id", "state", "readiness", "health_evidenced",
-                                         "error_count", "unsupported_count"],
+                "observation_coverage": observation_coverage,
+                "health_evidenced_coverage": health_coverage,
+                "environment_condition": environment_condition,
+                "applications_columns": ["app_id", "state", "readiness", "health_evidenced"],
                 "applications": app_rows,
                 "healthy_app_ids": healthy_ids,
                 "degraded_app_ids": degraded_ids,
@@ -931,9 +951,11 @@ async def cac_observations(params: dict[str, Any]) -> dict[str, Any]:
                 "note": "The matrix is separate from manifest declarations. Unknown is not proof of failure.",
             }
         return _bounded(result, identity=["source", "observed_at", "retrieved_at", "app_id",
-                                          "live_observation", "coverage", "applications",
-                                          "healthy_app_ids", "degraded_app_ids", "mechanism_failures",
-                                          "declaration", "observation_note", "note"],
+                                          "live_observation", "coverage", "observation_coverage",
+                                          "health_evidenced_coverage", "environment_condition",
+                                          "applications", "healthy_app_ids", "degraded_app_ids",
+                                          "mechanism_failures", "declaration", "observation_note",
+                                          "note"],
                         hint="Request one app_id for its full mechanism row.")
     except CacClientError as exc:
         return exc.as_result()
