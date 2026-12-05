@@ -756,10 +756,13 @@ def test_cac_observation_matrix_continuation_stays_within_worker_context(tmp_pat
         return {
             "source": "Mission CAC observations", "retrieved_at": "2026-12-05T19:12:00Z",
             "coverage": {"eligible_applications": 36, "observed_applications": 36,
-                         "coverage_pct": 100.0, "applications_with_errors": 3},
-            "applications_columns": ["app_id", "state", "readiness", "error_count", "unsupported_count"],
-            "applications": [[f"app-{i}", "cached", "healthy" if i == 0 else "unknown", 1 if i == 1 else 0, 1]
-                             for i in range(36)],
+                         "coverage_pct": 100.0, "health_evidenced_applications": 3,
+                         "health_coverage_pct": 8.3, "applications_with_errors": 3},
+            "coverage_statement": "36/36 observed (100.0%); 3/36 health-evidenced (8.3%)",
+            "applications_columns": ["app_id", "state", "readiness", "health_evidenced",
+                                     "error_count", "unsupported_count"],
+            "applications": [[f"app-{i}", "cached", "healthy" if i == 0 else "unknown",
+                              i < 3, 1 if i == 1 else 0, 1] for i in range(36)],
             "healthy_app_ids": ["app-0"], "degraded_app_ids": [], "error_app_ids": ["app-1"],
             "mechanism_failures": [{"app_id": "app-1", "mechanism": "reader.http.health",
                                     "transport": "http", "kind": "unavailable",
