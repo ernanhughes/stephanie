@@ -256,6 +256,9 @@ class CacMissionClient:
             f"{quote(app_id, safe='')}/capabilities/{quote(capability_id, safe='')}"
         )
 
+    def qualification_summary(self) -> dict[str, Any]:
+        return self._get("/api/cac/qualifications/summary")
+
     def unqualified_capabilities(self) -> dict[str, Any]:
         return self._get("/api/cac/qualifications/unqualified")
 
@@ -365,6 +368,12 @@ def _summary_item(item: dict[str, Any]) -> dict[str, Any]:
         "app_id": _text(item.get("app_id"), 120),
         "name": _text(item.get("name"), 120),
         "readiness": _text(item.get("readiness"), 40) or "unknown",
+        "declared_readiness": _text(item.get("declared_readiness"), 40)
+        or _text(item.get("readiness"), 40) or "unknown",
+        "observed_readiness": _text(item.get("observed_readiness"), 40) or "unknown",
+        "observed_state": _text(item.get("observed_state"), 40) or "not_observed",
+        "observed_at": _text(item.get("observed_at"), 80),
+        "observed_age_seconds": item.get("observed_age_seconds"),
     }
     # Emit positive flags only; the surrounding result states that an absent
     # stale/qualified flag means false. This keeps a complete catalogue inside
@@ -643,6 +652,11 @@ def _authority_view(record: Any) -> dict[str, Any]:
         "authority_enforced": bool(row.get("authority_enforced")),
         "authority_enforcement": _text(row.get("authority_enforcement"), 80)
         or ("local_operator_allowlist" if row.get("authority_enforced") else "procedural_only"),
+        "decision_lifecycle_status": _text(row.get("lifecycle_status"), 40),
+        "authority_effect": _text(row.get("authority_effect"), 60)
+        or ("accepted_decision" if row.get("lifecycle_status") == "accepted"
+            else "no_accepted_decision"),
+        "note": "Authority enforcement is not the same as an accepted decision.",
     }
 
 
@@ -713,17 +727,35 @@ async def cac_list_applications(params: dict[str, Any]) -> dict[str, Any]:
             "stale_count": sum(1 for item in raw_items if item.get("any_stale")),
             "independently_qualified_count": sum(
                 1 for item in raw_items if item.get("independent_qualification") is not None),
+            "declared_healthy_count": sum(
+                1 for item in raw_items if item.get("declared_readiness") == "healthy"),
+            "observed_healthy_count": sum(
+                1 for item in raw_items if item.get("observed_readiness") == "healthy"),
             "unknown_readiness_count": sum(
-                1 for item in raw_items if str(item.get("readiness") or "unknown") == "unknown"),
+                1 for item in raw_items if str(item.get("declared_readiness") or "unknown") == "unknown"),
+            "unknown_declared_readiness_count": sum(
+                1 for item in raw_items if str(item.get("declared_readiness") or "unknown") == "unknown"),
+            "not_observed_count": sum(
+                1 for item in raw_items if str(item.get("observed_state") or "") == "not_observed"),
             "duplicate_app_ids": raw.get("duplicate_app_ids", []),
-            "note": "Declared participation and independent qualification are separate. Readiness 'unknown' means the catalogue has no current healthy observation, not that the application is broken. An absent stale/qualified flag means false.",
-            "unknowns": ["Manifest readiness is unknown unless infrastructure, functional and operational observations are fresh and healthy."],
+            "observation_mode": raw.get("observation_mode"),
+            "note": "Declared participation, declared readiness and independent qualification are separate. `declared_readiness` comes from the manifest; `observed_readiness` is the registered observation projection and may be cache-only. Unknown is not healthy. An absent stale/qualified flag means false.",
+            "unknowns": ["Observed readiness may be cached; use the observation matrix or refresh for a live probe."],
         }
         if len(items) > len(returned):
             result["truncated"] = True
             result["narrowing_hint"] = "Filter by q/category/stale or call cac_application_detail for one app_id."
-        result = _bounded(result, identity=["source", "retrieved_at", "total_matching", "returned"],
-                          hint="Filter by q/category/stale or request one application.")
+        result = _bounded(
+            result,
+            identity=[
+                "source", "retrieved_at", "total_matching", "returned",
+                "stale_count", "independently_qualified_count", "declared_healthy_count",
+                "observed_healthy_count", "unknown_readiness_count",
+                "unknown_declared_readiness_count",
+                "not_observed_count", "observation_mode", "duplicate_app_ids", "note",
+            ],
+            hint="Filter by q/category/stale or request one application.",
+        )
         if isinstance(result.get("applications"), list):
             result["returned"] = len(result["applications"])
         return result
@@ -750,8 +782,12 @@ async def cac_ecosystem_summary(params: dict[str, Any]) -> dict[str, Any]:
             "cac_participants": raw.get("cac_participants"),
             "coverage_pct": raw.get("coverage_pct"),
             "applications_registered": raw.get("applications_registered"),
+            "observation_coverage": raw.get("observation"),
             "coverage_definition": _text(raw.get("note"), 400),
-            "unknowns": ["Coverage only measures readable CAC manifests; it does not measure quality, health or independent qualification."],
+            "unknowns": [
+                "Coverage only measures readable CAC manifests; it does not measure quality, health or independent qualification.",
+                "Observation coverage may be cache-only; use the observation matrix or refresh for live probes.",
+            ],
             "note": _READ_NOTE,
         }
     except CacClientError as exc:
@@ -1332,11 +1368,16 @@ async def cac_qualifications(params: dict[str, Any]) -> dict[str, Any]:
         if applicability and applicability not in _QUALIFICATION_STATES:
             raise CacClientError("CAC_INVALID_APPLICABILITY", "Unknown qualification applicability filter.")
         limit = max(1, min(int(params.get("limit") or 20), 25))
+        client = CacMissionClient()
         raw = await to_thread(
-            CacMissionClient().qualifications,
+            client.qualifications,
             app_id=app_id, capability_id=capability_id,
             lifecycle=lifecycle, applicability=applicability, limit=limit,
         )
+        try:
+            summary = await to_thread(client.qualification_summary)
+        except CacClientError:
+            summary = {}
         rows = [row for row in (raw.get("items") or []) if isinstance(row, dict)]
         items = [_qualification_compact_view(row) for row in rows[:limit]]
         state_counts: dict[str, int] = {}
@@ -1350,6 +1391,19 @@ async def cac_qualifications(params: dict[str, Any]) -> dict[str, Any]:
             "returned": len(items),
             "qualifications": items,
             "state_counts": state_counts,
+            "state_counts_basis": "returned_record_versions",
+            "record_count": len(rows),
+            "qualification_count": len({row.get("qualification_id") for row in rows if row.get("qualification_id")}),
+            "capability_count": len({
+                f"{row.get('app_id')}:{row.get('capability_id')}"
+                for row in rows if row.get("app_id") and row.get("capability_id")
+            }),
+            "authoritative_capability_counts": {
+                "declared_capabilities": summary.get("declared_capabilities"),
+                "qualified_current": summary.get("qualified_current"),
+                "unqualified_capabilities": summary.get("unqualified"),
+                "qualified_current_provisional": summary.get("qualified_current_provisional"),
+            },
             "authority_enforcement": "local_operator_allowlist",
             "reviewer_independence_enforcement": "procedural_attestation",
             "write_surface": "operator_cli_only",
@@ -1357,7 +1411,9 @@ async def cac_qualifications(params: dict[str, Any]) -> dict[str, Any]:
                 "A stored accepted decision is separate from current applicability. "
                 "Only current means the record still matches expiry, authority, evidence, "
                 "manifest scope, implementation fingerprint and the appropriate identity: "
-                "runtime identity for a running service, invocation identity for a CLI/library capability."
+                "runtime identity for a running service, invocation identity for a CLI/library capability. "
+                "state_counts counts returned record versions, not capabilities; use "
+                "authoritative_capability_counts for capability totals."
             ),
             "authority_note": _AUTHORITY_NOTE,
             "note": "Read-only. No approval, transition, repair or execution was performed by this tool.",
@@ -1369,8 +1425,10 @@ async def cac_qualifications(params: dict[str, Any]) -> dict[str, Any]:
         return _bounded(
             result,
             identity=["source", "retrieved_at", "total_matching", "returned",
-                      "state_counts", "qualification_note", "authority_note", "note",
-                      "execution_authorized"],
+                      "state_counts", "state_counts_basis", "record_count",
+                      "qualification_count", "capability_count",
+                      "authoritative_capability_counts", "qualification_note",
+                      "authority_note", "note", "execution_authorized"],
             hint="Narrow by app_id/capability_id/lifecycle/applicability.",
         )
     except CacClientError as exc:
