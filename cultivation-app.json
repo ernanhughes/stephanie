@@ -1,0 +1,293 @@
+{
+  "cac_version": "0.2.0",
+  "application": {
+    "id": "stephanie",
+    "name": "Stephanie",
+    "version": "0.1.1",
+    "kind": "service",
+    "category": "intelligence-interface",
+    "purpose": "A self-improving AI research and reasoning assistant that turns research papers into executable reasoning pipelines using local AI, with an application-tool interface for Mission Control.",
+    "purpose_authority": "readme",
+    "owner": "ernanhughes",
+    "repository": "C:\\Projects\\stephanie",
+    "homepage": null,
+    "participation_level": 1,
+    "participation_basis": "declared (source-inspected; no live observation)"
+  },
+  "capabilities": [
+    {
+      "id": "stephanie.research",
+      "name": "Research pipeline",
+      "description": "Run the generate/reflect/evolve research loop over local models.",
+      "side_effects": "external",
+      "read_only": false,
+      "requires_approval": true,
+      "idempotent": true,
+      "timeout_seconds": 3600,
+      "maturity": "implemented",
+      "operational_status": "source-inspected-only",
+      "accessibility": [
+        "public-cli"
+      ],
+      "risk": "external-side-effects",
+      "evidence": [
+        {
+          "kind": "source",
+          "detail": "README.md"
+        }
+      ]
+    },
+    {
+      "id": "stephanie.applications",
+      "name": "Application tools",
+      "description": "Expose registered application tools to the conversational interface.",
+      "side_effects": "none",
+      "read_only": true,
+      "requires_approval": false,
+      "idempotent": true,
+      "timeout_seconds": 60,
+      "maturity": "implemented",
+      "operational_status": "source-inspected-only",
+      "accessibility": [
+        "library"
+      ],
+      "risk": "read-only",
+      "evidence": [
+        {
+          "kind": "source",
+          "detail": "README.md; application tool registry"
+        }
+      ]
+    },
+    {
+      "id": "stephanie.converse",
+      "name": "Conversation",
+      "description": "Hold a conversational session with retained context.",
+      "side_effects": "external",
+      "read_only": false,
+      "requires_approval": true,
+      "idempotent": true,
+      "timeout_seconds": 1800,
+      "maturity": "implemented",
+      "operational_status": "source-inspected-only",
+      "accessibility": [
+        "ui-only"
+      ],
+      "risk": "external-side-effects",
+      "evidence": [
+        {
+          "kind": "source",
+          "detail": "README.md"
+        }
+      ]
+    }
+  ],
+  "operations": {
+    "read_only": [
+      {
+        "id": "stephanie.applications",
+        "name": "Application tools",
+        "description": "Expose registered application tools to the conversational interface.",
+        "side_effects": "none",
+        "requires_approval": false,
+        "idempotent": true,
+        "timeout_seconds": 60
+      }
+    ],
+    "governed": [
+      {
+        "id": "stephanie.research",
+        "name": "Research pipeline",
+        "description": "Run the generate/reflect/evolve research loop over local models.",
+        "side_effects": "external",
+        "requires_approval": true,
+        "idempotent": true,
+        "timeout_seconds": 3600,
+        "authorization_gate": "explicit operator action"
+      },
+      {
+        "id": "stephanie.converse",
+        "name": "Conversation",
+        "description": "Hold a conversational session with retained context.",
+        "side_effects": "external",
+        "requires_approval": true,
+        "idempotent": true,
+        "timeout_seconds": 1800,
+        "authorization_gate": "explicit operator action"
+      }
+    ]
+  },
+  "interfaces": {
+    "entrypoints": [
+      {
+        "type": "cli",
+        "command": "stephanie",
+        "working_directory": "C:\\Projects\\stephanie",
+        "arguments": [
+          "stephanie"
+        ],
+        "url": null,
+        "health_path": null,
+        "docs": "README.md"
+      }
+    ],
+    "schemas": []
+  },
+  "health": {
+    "dimensions": {
+      "infrastructure": {
+        "status": "healthy",
+        "summary": "Python package present; no live run.",
+        "source": "source-proven",
+        "observed_at": "2026-12-04T23:38:27.583997Z",
+        "revision": "1a07a8ec",
+        "expires_at": "2026-12-11T23:38:27.583997Z",
+        "qualification": "observed",
+        "evidence": [
+          {
+            "kind": "source",
+            "detail": "README.md"
+          }
+        ]
+      },
+      "functional": {
+        "status": "unknown",
+        "summary": "No live functional observation.",
+        "source": "declared",
+        "observed_at": null,
+        "revision": null,
+        "expires_at": null,
+        "qualification": "declared",
+        "evidence": []
+      },
+      "operational": {
+        "status": "unknown",
+        "summary": "No live operational observation.",
+        "source": "declared",
+        "observed_at": null,
+        "revision": null,
+        "expires_at": null,
+        "qualification": "declared",
+        "evidence": []
+      },
+      "quality": {
+        "status": "unknown",
+        "summary": "Quality not evaluated.",
+        "source": "declared",
+        "observed_at": null,
+        "revision": null,
+        "expires_at": null,
+        "qualification": "declared",
+        "evidence": []
+      },
+      "purpose": {
+        "status": "unknown",
+        "summary": "Purpose alignment not evaluated.",
+        "source": "declared",
+        "observed_at": null,
+        "revision": null,
+        "expires_at": null,
+        "qualification": "declared",
+        "evidence": []
+      }
+    },
+    "dependencies": [
+      {
+        "name": "Ollama",
+        "kind": "model_route",
+        "required": true,
+        "status": "unknown",
+        "notes": "Local models"
+      },
+      {
+        "name": "PostgreSQL + pgvector",
+        "kind": "database",
+        "required": true,
+        "status": "unknown",
+        "notes": "Persistent context"
+      },
+      {
+        "name": "Worker",
+        "kind": "service",
+        "required": false,
+        "status": "unknown",
+        "notes": "Governed execution"
+      }
+    ],
+    "problems": [
+      {
+        "id": "stephanie-limitation-0",
+        "summary": "Private conversations, credentials and protected memory must never be exposed through the catalogue",
+        "severity": "low",
+        "status": "open",
+        "evidence": "adoption inspection"
+      },
+      {
+        "id": "stephanie-limitation-1",
+        "summary": "Conversational qualification is separately gated and not executed",
+        "severity": "low",
+        "status": "open",
+        "evidence": "adoption inspection"
+      }
+    ]
+  },
+  "permissions": {
+    "allowed_effects": [
+      "read_only_profile"
+    ],
+    "canonical_source_mutation": false,
+    "approval_requirements": [
+      "explicit operator action for governed capabilities"
+    ],
+    "fail_closed": true
+  },
+  "events": {
+    "emits": [],
+    "consumes": [],
+    "event_schema": null,
+    "bus": "none"
+  },
+  "source": {
+    "repository": "C:\\Projects\\stephanie",
+    "revision": "1a07a8ec",
+    "branch": "codex/ar06-loop-live-qualification",
+    "dirty": false,
+    "dirty_files": [],
+    "observed_at": "2026-12-04T23:38:27.583997Z",
+    "observed_by": "CAC-05B adoption"
+  },
+  "conformance": {
+    "level_claim": 1,
+    "level_evidence": "declared (source-inspected; no live observation)",
+    "schema_valid": true,
+    "negative_tests": [],
+    "qualification_basis": "declared"
+  },
+  "improvement": {
+    "limitations": [
+      "Private conversations, credentials and protected memory must never be exposed through the catalogue",
+      "Conversational qualification is separately gated and not executed"
+    ],
+    "opportunities": [],
+    "known_issues": []
+  },
+  "needs": {
+    "missing_resources": [],
+    "blockers": [],
+    "notes": null
+  },
+  "quality": {
+    "measures": [],
+    "reliability_notes": null
+  },
+  "activity": {
+    "active_operations": [],
+    "queued_work": 0,
+    "last_observed_at": null
+  },
+  "lessons": {
+    "prior_outcomes": [],
+    "retained_lessons": [],
+    "learning_evidence": null
+  }
+}
