@@ -17,6 +17,10 @@ CAC_NAMES = {
     "cac_dependencies",
     "cac_query",
     "cac_blockers",
+    "cac_qualifications",
+    "cac_qualification_detail",
+    "cac_capability_qualification",
+    "cac_unqualified_capabilities",
 }
 
 
@@ -52,7 +56,7 @@ def _config():
 def test_cac_tool_surface_is_registered_typed_and_read_only():
     specs = [spec for spec in registered_tools() if spec.name.startswith("cac_")]
     assert {spec.name for spec in specs} == CAC_NAMES
-    assert len(specs) == 8
+    assert len(specs) == 12
     for spec in specs:
         assert spec.summary and len(spec.summary) > 40
         assert spec.input_schema.get("type") == "object"
@@ -464,3 +468,186 @@ def test_application_detail_keeps_declaration_and_live_matrix_separate(monkeypat
     assert result["declared_source_revision"] == "declared-rev"
     assert result["live_observation"]["source_checkout"]["revision"] == "0df1fa7"
     assert "observation_note" in result
+
+# ------------------------------------------------------------------ qualification
+
+_QUALIFICATION_RECORD = {
+    "record_id": "cqr_" + "a" * 32,
+    "qualification_id": "cq_alpha_read",
+    "version": 2,
+    "app_id": "alpha",
+    "app_name": "Alpha",
+    "capability_id": "alpha.read",
+    "capability": "alpha:alpha.read",
+    "lifecycle_status": "accepted",
+    "decision": "accepted",
+    "participation_level": 2,
+    "side_effects": "none",
+    "read_only": True,
+    "qualification_scope": "Invoke alpha.read with bounded read-only inputs only.",
+    "source_revision": "a" * 40,
+    "implementation_fingerprint": "sha256:" + "b" * 64,
+    "identity_scope": "running_service",
+    "runtime_identity_state": "required",
+    "artifact_identity": "wheel:alpha-1.0.0",
+    "contract_id": "alpha.read.v1",
+    "contract_fingerprint": "sha256:" + "c" * 64,
+    "contract_version": "0.2.0",
+    "input_identity": "schema:alpha.read.input.v1",
+    "output_identity": "schema:alpha.read.output.v1",
+    "runtime_identity": "sha256:" + "d" * 64,
+    "invocation_identity": "sha256:" + "e" * 64,
+    "dependency_identity": "sha256:" + "f" * 64,
+    "config_identity": "sha256:" + "1" * 64,
+    "reviewer_id": "reviewer-1",
+    "reviewer_role": "independent reviewer",
+    "reviewer_independence_basis": "independent review commission",
+    "reviewer_independence_enforced": False,
+    "authority_id": "qa-authority",
+    "authority_basis": "programme owner delegation",
+    "authority_enforced": True,
+    "authority_enforcement": "local_operator_allowlist",
+    "decided_at": "2026-12-06T00:00:00Z",
+    "expires_at": "2027-01-05T00:00:00Z",
+    "re_evaluate_at": "2026-12-26T00:00:00Z",
+    "superseded_by_record_id": "",
+    "revoked_by_record_id": "",
+    "limitations": ["Read-only scope only."],
+    "invalidation_conditions": ["Implementation fingerprint changes."],
+    "test_results": [{"name": "negative", "kind": "negative", "passed": True,
+                      "expected": "refused", "actual": "refused"}],
+    "evidence": [{"kind": "file", "ref": "C:\\private\\run.txt",
+                  "fingerprint": "sha256:" + "2" * 64, "verified": True}],
+    "applicability": {
+        "state": "current",
+        "checked_at": "2026-12-06T00:00:00Z",
+        "reasons": [],
+        "execution_authorized": False,
+        "grants_execution_authorization": False,
+    },
+    "execution_authorized": False,
+}
+
+
+def test_qualification_tools_are_read_only_and_bounded(monkeypatch):
+    monkeypatch.setattr(
+        cac.CacMissionClient, "qualifications",
+        lambda self, **_kwargs: {"items": [_QUALIFICATION_RECORD], "total": 1},
+    )
+    result = asyncio.run(cac.cac_qualifications({}))
+    assert result["qualifications"][0]["capability"] == "alpha:alpha.read"
+    assert result["qualifications"][0]["applicability"] == "current"
+    assert result["qualifications"][0]["identity_scope"] == "running_service"
+    assert result["qualifications"][0]["tested_revision"] == "a" * 40
+    assert result["qualifications"][0]["execution_authorized"] is False
+    assert result["authority_enforcement"] == "local_operator_allowlist"
+    assert result["reviewer_independence_enforcement"] == "procedural_attestation"
+    assert result["write_surface"] == "operator_cli_only"
+
+
+def test_qualification_detail_keeps_reviewer_evidence_and_authority_separate(monkeypatch):
+    detail = dict(_QUALIFICATION_RECORD)
+    detail["events"] = [{
+        "action": "accept", "from_status": "proposed", "to_status": "accepted",
+        "actor": "local-operator", "authority_id": "qa-authority",
+        "reviewer_id": "reviewer-1", "reason": "Independent qualification accepted.",
+        "created_at": "2026-12-06T00:00:00Z",
+    }]
+    detail["evidence_rows"] = [{
+        "kind": "file", "ref": "C:\\private\\run.txt",
+        "fingerprint": "sha256:" + "2" * 64, "verified": True,
+    }]
+    detail["evidence_verification"] = {
+        "ok": True, "verified": 1, "declared_only": 0, "unavailable": [], "mismatched": [],
+    }
+    detail["invalidation_reasons"] = []
+    monkeypatch.setattr(cac.CacMissionClient, "qualification", lambda self, _id: {"record": detail})
+    result = asyncio.run(cac.cac_qualification_detail({"record_id": "cqr_" + "a" * 32}))
+    assert result["applicability"] == "current"
+    assert result["reviewer"]["reviewer_id"] == "reviewer-1"
+    assert result["reviewer"]["independence_enforced"] is False
+    assert result["authority"]["authority_enforced"] is True
+    assert result["limitations"] == ["Read-only scope only."]
+    assert result["evidence"][0]["ref"] == "[private path omitted]"
+    assert result["events"][0]["action"] == "accept"
+    assert result["execution_authorized"] is False
+    assert result["grants_execution_authorization"] is False
+
+
+def test_capability_qualification_answers_expiry_and_evidence_needed(monkeypatch):
+    monkeypatch.setattr(
+        cac.CacMissionClient, "capability_qualification",
+        lambda self, _app, _cap: {
+            "current": {
+                "state": "expired",
+                "record_id": _QUALIFICATION_RECORD["record_id"],
+                "qualification_id": "cq_alpha_read",
+                "lifecycle_status": "accepted",
+                "decision": "accepted",
+                "reasons": [{"code": "expired", "detail": "Qualification expiry has passed."}],
+                "tested_implementation": {
+                    "source_revision": "a" * 40,
+                    "implementation_fingerprint": "sha256:" + "b" * 64,
+                    "identity_scope": "running_service",
+                    "runtime_identity_state": "required",
+                },
+                "reviewer": {
+                    "reviewer_id": "reviewer-1",
+                    "reviewer_independence_basis": "independent review commission",
+                },
+                "authority": {
+                    "authority_id": "qa-authority",
+                    "authority_enforced": True,
+                },
+            },
+            "record": _QUALIFICATION_RECORD,
+            "history": [_QUALIFICATION_RECORD],
+            "why_unqualified": [{"code": "expired", "detail": "Qualification expiry has passed."}],
+            "evidence_needed": ["A current accepted qualification record."],
+        },
+    )
+    result = asyncio.run(cac.cac_capability_qualification({
+        "app_id": "alpha", "capability_id": "alpha.read",
+    }))
+    assert result["state"] == "expired"
+    assert result["current"]["tested_implementation"]["source_revision"] == "a" * 40
+    assert result["current"]["reviewer"]["independence_enforced"] is False
+    assert result["current"]["authority"]["authority_enforced"] is True
+    assert result["evidence_needed"] == ["A current accepted qualification record."]
+    assert result["execution_authorized"] is False
+
+
+def test_unqualified_capabilities_explain_why_and_what_evidence(monkeypatch):
+    monkeypatch.setattr(
+        cac.CacMissionClient, "unqualified_capabilities",
+        lambda self: {
+            "declared_capabilities": 2, "unqualified": 1,
+            "items": [{
+                "app_id": "beta", "capability_id": "beta.write",
+                "capability": "beta:beta.write", "state": "not_qualified",
+                "reasons": [{"code": "no_accepted_qualification",
+                             "detail": "No current accepted record."}],
+                "evidence_needed": ["An accepted capability-specific record."],
+            }],
+        },
+    )
+    result = asyncio.run(cac.cac_unqualified_capabilities({}))
+    assert result["unqualified"] == 1
+    assert result["capabilities"][0]["capability"] == "beta:beta.write"
+    assert result["capabilities"][0]["reasons"][0]["code"] == "no_accepted_qualification"
+    assert result["capabilities"][0]["evidence_needed"]
+    assert result["execution_authorized"] is False
+
+
+def test_qualification_ids_and_capabilities_are_validated_before_network(monkeypatch):
+    def must_not_call(_self, *_args, **_kwargs):
+        raise AssertionError("network call must not happen")
+
+    monkeypatch.setattr(cac.CacMissionClient, "qualification", must_not_call)
+    monkeypatch.setattr(cac.CacMissionClient, "capability_qualification", must_not_call)
+    result = asyncio.run(cac.cac_qualification_detail({"record_id": "not-a-record"}))
+    assert result["error"]["code"] == "CAC_INVALID_RECORD_ID"
+    result = asyncio.run(cac.cac_capability_qualification({
+        "app_id": "alpha", "capability_id": "alpha:read",
+    }))
+    assert result["error"]["code"] == "CAC_INVALID_CAPABILITY_ID"

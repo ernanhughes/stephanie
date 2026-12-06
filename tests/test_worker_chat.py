@@ -613,6 +613,8 @@ def test_cac_tools_are_visible_and_selected_for_application_questions(tmp_path):
     service.config["allowed_tools"] = [
         "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
         "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+        "cac_qualifications", "cac_qualification_detail", "cac_capability_qualification",
+        "cac_unqualified_capabilities",
     ]
 
     names = {item["name"] for item in service._tool_manifest("What can Writer do?")}
@@ -672,6 +674,8 @@ def test_repair_request_cannot_reach_a_write_or_command_tool(tmp_path):
     service.config["allowed_tools"] = [
         "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
         "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+        "cac_qualifications", "cac_qualification_detail", "cac_capability_qualification",
+        "cac_unqualified_capabilities",
     ]
 
     names = {item["name"] for item in service._tool_manifest("Run any available repair automatically.")}
@@ -790,6 +794,8 @@ def test_cac_named_application_subject_is_visible_without_common_word_false_posi
         "mission_read_current_chapter", "mission_search_current_chapter",
         "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
         "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+        "cac_qualifications", "cac_qualification_detail", "cac_capability_qualification",
+        "cac_unqualified_capabilities",
     ]
     check_names = {item["name"] for item in service._tool_manifest("Tell me about Check")}
     edit_names = {item["name"] for item in service._tool_manifest("Improve this paragraph with alternatives")}
@@ -802,6 +808,8 @@ def test_environment_condition_prompt_requires_coverage_and_blockers(tmp_path):
     service.config["allowed_tools"] = [
         "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
         "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+        "cac_qualifications", "cac_qualification_detail", "cac_capability_qualification",
+        "cac_unqualified_capabilities",
     ]
     names = {item["name"] for item in service._tool_manifest(question)}
     assert {"cac_observations", "cac_query"} <= names
@@ -987,3 +995,35 @@ def test_freshness_prompt_instructs_artifact_use_without_repeat(tmp_path):
     )
     assert "cac_observed_at" in objective
     assert "without re-reading unless refresh is explicitly requested" in objective
+
+
+def test_cac_qualification_question_selects_read_only_qualification_tools(tmp_path):
+    service, _client, _registry, _budget = build_service(tmp_path, [response("answer", "Ready.")])
+    service.config["allowed_tools"] = [
+        "cac_list_applications", "cac_ecosystem_summary", "cac_application_detail",
+        "cac_capabilities", "cac_observations", "cac_dependencies", "cac_query", "cac_blockers",
+        "cac_qualifications", "cac_qualification_detail", "cac_capability_qualification",
+        "cac_unqualified_capabilities",
+    ]
+    question = (
+        "Which capabilities are independently qualified, what is the tested implementation, "
+        "why are the others unqualified, and what evidence would be needed?"
+    )
+    names = {item["name"] for item in service._tool_manifest(question)}
+    assert {
+        "cac_qualifications", "cac_capability_qualification",
+        "cac_unqualified_capabilities", "cac_application_detail",
+    } <= names
+    assert not any(
+        marker in name for name in names
+        for marker in ("repair", "apply", "approve", "execute", "write")
+    )
+    objective = service._prompt(
+        [{"role": "system", "content": "Be evidence grounded."},
+         {"role": "user", "content": question}],
+        service._tool_manifest(question), artifact_context={}, investigation_id="AR-06-LOOP",
+        current_user_text=question,
+    )
+    assert "stored accepted decision is not automatically current" in objective
+    assert "never grants execution authorisation" in objective
+    assert "evidence needed" in objective

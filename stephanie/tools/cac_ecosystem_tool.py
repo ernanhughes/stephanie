@@ -34,6 +34,15 @@ _DEFAULT_BASE_URL = "http://127.0.0.1:8790"
 _APP_ID = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _QUERY_KINDS = frozenset({"available", "stale", "blockers", "qualified", "governed", "capability"})
 _SIDE_EFFECTS = ("none", "owned-state", "shared-state", "external")
+_QUALIFICATION_LIFECYCLES = frozenset({
+    "proposed", "under_review", "accepted", "rejected", "superseded", "revoked",
+})
+_QUALIFICATION_STATES = frozenset({
+    "current", "expired", "implementation_mismatch", "scope_mismatch",
+    "evidence_unavailable", "authority_unavailable", "unverifiable", "not_qualified",
+})
+_RECORD_ID = re.compile(r"^cqr_[0-9a-f]{32}$")
+_CAPABILITY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _MISSION_CONFIG: dict[str, Any] = {}
 _AUTHORITY_NOTE = (
@@ -223,6 +232,32 @@ class CacMissionClient:
 
     def blockers(self, app_id: str) -> dict[str, Any]:
         return self._get(f"/api/cac/applications/{quote(app_id, safe='')}/blockers")
+
+    def qualifications(self, *, app_id: str = "", capability_id: str = "",
+                       lifecycle: str = "", applicability: str = "",
+                       limit: int = 50) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": max(1, min(int(limit), 100))}
+        if app_id:
+            params["app_id"] = app_id
+        if capability_id:
+            params["capability_id"] = capability_id
+        if lifecycle:
+            params["lifecycle"] = lifecycle
+        if applicability:
+            params["applicability"] = applicability
+        return self._get("/api/cac/qualifications/records", params)
+
+    def qualification(self, record_id: str) -> dict[str, Any]:
+        return self._get(f"/api/cac/qualifications/records/{quote(record_id, safe='')}")
+
+    def capability_qualification(self, app_id: str, capability_id: str) -> dict[str, Any]:
+        return self._get(
+            "/api/cac/qualifications/applications/"
+            f"{quote(app_id, safe='')}/capabilities/{quote(capability_id, safe='')}"
+        )
+
+    def unqualified_capabilities(self) -> dict[str, Any]:
+        return self._get("/api/cac/qualifications/unqualified")
 
 
 def _require_app_id(value: Any) -> str:
@@ -535,6 +570,114 @@ def _dependency_edge_view(edge: Any, *, direction: str) -> dict[str, Any]:
         "verified": False,
         "notes": _text(row.get("notes"), 180),
     }
+
+
+def _require_record_id(value: Any) -> str:
+    record_id = str(value or "")
+    if not _RECORD_ID.fullmatch(record_id):
+        raise CacClientError(
+            "CAC_INVALID_RECORD_ID", "record_id must be a CAC qualification record id."
+        )
+    return record_id
+
+
+def _require_capability_id(value: Any) -> str:
+    capability_id = str(value or "")
+    if not _CAPABILITY_ID.fullmatch(capability_id):
+        raise CacClientError(
+            "CAC_INVALID_CAPABILITY_ID",
+            "capability_id must be a concrete declared capability id (letters, digits, dot, underscore, hyphen).",
+        )
+    return capability_id
+
+
+def _reason_view(value: Any) -> dict[str, Any]:
+    row = value if isinstance(value, dict) else {}
+    return {
+        "code": _text(row.get("code"), 80),
+        "detail": _text(row.get("detail"), 300),
+    }
+
+
+def _tested_implementation_view(record: Any) -> dict[str, Any]:
+    row = record if isinstance(record, dict) else {}
+    return {
+        "source_revision": _text(row.get("source_revision"), 120),
+        "implementation_fingerprint": _text(row.get("implementation_fingerprint"), 100),
+        "identity_scope": _text(row.get("identity_scope"), 60) or "running_service",
+        "runtime_identity_state": _text(row.get("runtime_identity_state"), 40) or "required",
+        "artifact_identity": _text(row.get("artifact_identity"), 160),
+        "contract_id": _text(row.get("contract_id"), 160),
+        "contract_fingerprint": _text(row.get("contract_fingerprint"), 100),
+        "contract_version": _text(row.get("contract_version"), 80),
+        "input_identity": _text(row.get("input_identity"), 160),
+        "output_identity": _text(row.get("output_identity"), 160),
+        "runtime_identity": _text(row.get("runtime_identity"), 100),
+        "invocation_identity": _text(row.get("invocation_identity"), 100),
+        "dependency_identity": _text(row.get("dependency_identity"), 100),
+        "config_identity": _text(row.get("config_identity"), 100),
+    }
+
+
+def _reviewer_view(record: Any) -> dict[str, Any]:
+    row = record if isinstance(record, dict) else {}
+    return {
+        "reviewer_id": _text(row.get("reviewer_id"), 160),
+        "reviewer_role": _text(row.get("reviewer_role"), 120),
+        "independence_basis": _text(row.get("reviewer_independence_basis"), 300),
+        "independence_enforced": False,
+        "independence_enforcement": "procedural_attestation",
+    }
+
+
+def _authority_view(record: Any) -> dict[str, Any]:
+    row = record if isinstance(record, dict) else {}
+    return {
+        "authority_id": _text(row.get("authority_id"), 160),
+        "authority_basis": _text(row.get("authority_basis"), 300),
+        "authority_kind": _text(row.get("authority_kind"), 80),
+        "authority_enforced": bool(row.get("authority_enforced")),
+        "authority_enforcement": _text(row.get("authority_enforcement"), 80)
+        or ("local_operator_allowlist" if row.get("authority_enforced") else "procedural_only"),
+    }
+
+
+def _qualification_compact_view(record: Any) -> dict[str, Any]:
+    row = record if isinstance(record, dict) else {}
+    applicability = row.get("applicability") if isinstance(row.get("applicability"), dict) else {}
+    reasons = [_reason_view(item) for item in (applicability.get("reasons") or [])[:4]
+               if isinstance(item, dict)]
+    return {
+        "record_id": _text(row.get("record_id"), 80),
+        "qualification_id": _text(row.get("qualification_id"), 100),
+        "version": row.get("version"),
+        "app_id": _text(row.get("app_id"), 120),
+        "capability": _text(row.get("capability") or f"{row.get('app_id')}:{row.get('capability_id')}", 180),
+        "lifecycle_status": _text(row.get("lifecycle_status"), 40),
+        "decision": _text(row.get("decision"), 40),
+        "applicability": _text(applicability.get("state"), 40) or "not_qualified",
+        "participation_level": row.get("participation_level"),
+        "tested_revision": _text(row.get("source_revision"), 120),
+        "implementation_fingerprint": _text(row.get("implementation_fingerprint"), 100),
+        "identity_scope": _text(row.get("identity_scope"), 60) or "running_service",
+        "runtime_identity_state": _text(row.get("runtime_identity_state"), 40) or "required",
+        "reviewer_id": _text(row.get("reviewer_id"), 160),
+        "authority_id": _text(row.get("authority_id"), 160),
+        "expires_at": _text(row.get("expires_at"), 80),
+        "re_evaluate_at": _text(row.get("re_evaluate_at"), 80),
+        "reasons": reasons,
+        "execution_authorized": False,
+    }
+
+
+def _qualification_history_view(record: Any) -> dict[str, Any]:
+    view = _qualification_compact_view(record)
+    view.update({
+        "superseded_by_record_id": _text(record.get("superseded_by_record_id"), 80),
+        "revoked_by_record_id": _text(record.get("revoked_by_record_id"), 80),
+        "decided_at": _text(record.get("decided_at"), 80),
+    })
+    return view
 
 
 @tool(ToolSpec(
@@ -1158,6 +1301,325 @@ async def cac_blockers(params: dict[str, Any]) -> dict[str, Any]:
         return exc.as_result()
 
 
+@tool(ToolSpec(
+    name="cac_qualifications", version="1.0.0",
+    summary="Read stored CAC capability qualification records and their separate current applicability. A stored accepted decision is not automatically current; a qualification never grants execution authorisation.",
+    input_schema={"type": "object", "properties": {
+        "app_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,120}$"},
+        "capability_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$"},
+        "lifecycle": {"type": "string", "enum": sorted(_QUALIFICATION_LIFECYCLES)},
+        "applicability": {"type": "string", "enum": sorted(_QUALIFICATION_STATES)},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 25}},
+        "additionalProperties": False},
+    requires_services=["mission"], tags=["cac", "mission", "read-only", "qualification"], timeout_s=30.0,
+))
+async def cac_qualifications(params: dict[str, Any]) -> dict[str, Any]:
+    from asyncio import to_thread
+    try:
+        app_id = _require_app_id(params["app_id"]) if params.get("app_id") else ""
+        capability_id = (
+            _require_capability_id(params["capability_id"])
+            if params.get("capability_id") else ""
+        )
+        lifecycle = str(params.get("lifecycle") or "")
+        applicability = str(params.get("applicability") or "")
+        if lifecycle and lifecycle not in _QUALIFICATION_LIFECYCLES:
+            raise CacClientError("CAC_INVALID_LIFECYCLE", "Unknown qualification lifecycle filter.")
+        if applicability and applicability not in _QUALIFICATION_STATES:
+            raise CacClientError("CAC_INVALID_APPLICABILITY", "Unknown qualification applicability filter.")
+        limit = max(1, min(int(params.get("limit") or 20), 25))
+        raw = await to_thread(
+            CacMissionClient().qualifications,
+            app_id=app_id, capability_id=capability_id,
+            lifecycle=lifecycle, applicability=applicability, limit=limit,
+        )
+        rows = [row for row in (raw.get("items") or []) if isinstance(row, dict)]
+        items = [_qualification_compact_view(row) for row in rows[:limit]]
+        state_counts: dict[str, int] = {}
+        for row in rows:
+            state = str((row.get("applicability") or {}).get("state") or "not_qualified")
+            state_counts[state] = state_counts.get(state, 0) + 1
+        result = {
+            "source": "Mission CAC qualification records",
+            "retrieved_at": _utc_now(),
+            "total_matching": raw.get("total", len(rows)),
+            "returned": len(items),
+            "qualifications": items,
+            "state_counts": state_counts,
+            "authority_enforcement": "local_operator_allowlist",
+            "reviewer_independence_enforcement": "procedural_attestation",
+            "write_surface": "operator_cli_only",
+            "qualification_note": (
+                "A stored accepted decision is separate from current applicability. "
+                "Only current means the record still matches expiry, authority, evidence, "
+                "manifest scope, implementation fingerprint and the appropriate identity: "
+                "runtime identity for a running service, invocation identity for a CLI/library capability."
+            ),
+            "authority_note": _AUTHORITY_NOTE,
+            "note": "Read-only. No approval, transition, repair or execution was performed by this tool.",
+            "execution_authorized": False,
+        }
+        if len(rows) > len(items):
+            result["truncated"] = True
+            result["narrowing_hint"] = "Narrow by app_id/capability_id/lifecycle/applicability."
+        return _bounded(
+            result,
+            identity=["source", "retrieved_at", "total_matching", "returned",
+                      "state_counts", "qualification_note", "authority_note", "note"],
+            hint="Narrow by app_id/capability_id/lifecycle/applicability.",
+        )
+    except CacClientError as exc:
+        return exc.as_result()
+
+
+@tool(ToolSpec(
+    name="cac_qualification_detail", version="1.0.0",
+    summary="Read one CAC qualification record version: tested implementation and fingerprints, scope, tests, evidence, reviewer, authority, limitations, invalidation conditions and audit history. Qualification is not execution authorisation.",
+    input_schema={"type": "object", "properties": {
+        "record_id": {"type": "string", "pattern": "^cqr_[0-9a-f]{32}$",
+                      "description": "CAC qualification record id from cac_qualifications."}},
+        "required": ["record_id"], "additionalProperties": False},
+    requires_services=["mission"], tags=["cac", "mission", "read-only", "qualification"], timeout_s=30.0,
+))
+async def cac_qualification_detail(params: dict[str, Any]) -> dict[str, Any]:
+    from asyncio import to_thread
+    try:
+        record_id = _require_record_id(params.get("record_id"))
+        raw = await to_thread(CacMissionClient().qualification, record_id)
+        record = raw.get("record") if isinstance(raw.get("record"), dict) else {}
+        applicability = record.get("applicability") if isinstance(record.get("applicability"), dict) else {}
+        evidence_rows = [row for row in (record.get("evidence_rows") or []) if isinstance(row, dict)]
+        events = [row for row in (record.get("events") or []) if isinstance(row, dict)]
+        tests = [row for row in (record.get("test_results") or [])[:12] if isinstance(row, dict)]
+        result = {
+            "source": "Mission CAC qualification record",
+            "retrieved_at": _utc_now(),
+            "record_id": _text(record.get("record_id"), 80),
+            "qualification_id": _text(record.get("qualification_id"), 100),
+            "version": record.get("version"),
+            "app_id": _text(record.get("app_id"), 120),
+            "capability": _text(record.get("capability") or
+                                f"{record.get('app_id')}:{record.get('capability_id')}", 180),
+            "lifecycle_status": _text(record.get("lifecycle_status"), 40),
+            "decision": _text(record.get("decision"), 40),
+            "applicability": _text(applicability.get("state"), 40) or "not_qualified",
+            "applicability_reasons": [_reason_view(row) for row in (applicability.get("reasons") or [])[:8]
+                                      if isinstance(row, dict)],
+            "checked_at": _text(applicability.get("checked_at"), 80),
+            "qualification_scope": _text(record.get("qualification_scope"), 1000),
+            "participation_level": record.get("participation_level"),
+            "tested_implementation": _tested_implementation_view(record),
+            "test_environment": _text(record.get("test_environment"), 500),
+            "test_procedure": _text(record.get("test_procedure"), 900),
+            "tests": [{
+                "name": _text(row.get("name"), 160),
+                "kind": _text(row.get("kind"), 60),
+                "passed": bool(row.get("passed")),
+                "expected": _text(row.get("expected"), 220),
+                "actual": _text(row.get("actual"), 220),
+            } for row in tests],
+            "evidence": [{
+                "kind": _text(row.get("kind"), 60),
+                "ref": _safe_ref(row.get("ref"), 220),
+                "fingerprint": _text(row.get("fingerprint"), 100),
+                "verified": bool(row.get("verified")),
+                "detail": _text(row.get("detail"), 220),
+            } for row in evidence_rows[:20]],
+            "evidence_verification": {
+                "ok": bool((record.get("evidence_verification") or {}).get("ok")),
+                "verified": (record.get("evidence_verification") or {}).get("verified"),
+                "declared_only": (record.get("evidence_verification") or {}).get("declared_only"),
+                "unavailable": [
+                    {"ref": _safe_ref(item.get("ref"), 160), "reason": _text(item.get("reason"), 160)}
+                    for item in ((record.get("evidence_verification") or {}).get("unavailable") or [])[:6]
+                    if isinstance(item, dict)
+                ],
+                "mismatched": [
+                    {"ref": _safe_ref(item.get("ref"), 160)}
+                    for item in ((record.get("evidence_verification") or {}).get("mismatched") or [])[:6]
+                    if isinstance(item, dict)
+                ],
+            },
+            "reviewer": _reviewer_view(record),
+            "authority": _authority_view(record),
+            "decided_at": _text(record.get("decided_at"), 80),
+            "expires_at": _text(record.get("expires_at"), 80),
+            "re_evaluate_at": _text(record.get("re_evaluate_at"), 80),
+            "limitations": [_text(item, 300) for item in (record.get("limitations") or [])[:10]
+                            if isinstance(item, str)],
+            "invalidation_conditions": [_text(item, 300)
+                                        for item in (record.get("invalidation_conditions") or [])[:10]
+                                        if isinstance(item, str)],
+            "supersedes_record_id": _text(record.get("supersedes_record_id"), 80),
+            "superseded_by_record_id": _text(record.get("superseded_by_record_id"), 80),
+            "revokes_record_id": _text(record.get("revokes_record_id"), 80),
+            "revoked_by_record_id": _text(record.get("revoked_by_record_id"), 80),
+            "events": [{
+                "action": _text(row.get("action"), 60),
+                "from_status": _text(row.get("from_status"), 40),
+                "to_status": _text(row.get("to_status"), 40),
+                "actor": _text(row.get("actor"), 120),
+                "authority_id": _text(row.get("authority_id"), 160),
+                "reviewer_id": _text(row.get("reviewer_id"), 160),
+                "reason": _text(row.get("reason"), 300),
+                "created_at": _text(row.get("created_at"), 80),
+            } for row in events[-12:]],
+            "qualification_note": (
+                "The stored decision is separate from current applicability. Running services "
+                "are compared to tested runtime identity; CLI/library capabilities are compared "
+                "to tested invocation identity (executable/interpreter/package/artifact), never a "
+                "fabricated runtime. A qualification never grants execution authorisation."
+            ),
+            "execution_authorized": False,
+            "grants_execution_authorization": False,
+        }
+        return _bounded(
+            result,
+            identity=["source", "retrieved_at", "record_id", "qualification_id", "version",
+                      "app_id", "capability", "lifecycle_status", "decision", "applicability",
+                      "applicability_reasons", "tested_implementation", "evidence",
+                      "evidence_verification", "reviewer", "authority", "limitations",
+                      "invalidation_conditions", "events", "qualification_note",
+                      "execution_authorized"],
+            hint="Request a single record id; this tool returns one record version.",
+        )
+    except CacClientError as exc:
+        return exc.as_result()
+
+
+@tool(ToolSpec(
+    name="cac_capability_qualification", version="1.0.0",
+    summary="Read the current qualification state for one exact capability: tested implementation, runtime or invocation identity, applicability, expiry, reviewer, authority, scope, limitations, why unqualified and what evidence would be needed. Qualification never authorises execution.",
+    input_schema={"type": "object", "properties": {
+        "app_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,120}$",
+                   "description": "CAC application id from cac_list_applications."},
+        "capability_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$",
+                          "description": "Declared capability id, without the app prefix."}},
+        "required": ["app_id", "capability_id"], "additionalProperties": False},
+    requires_services=["mission"], tags=["cac", "mission", "read-only", "qualification"], timeout_s=30.0,
+))
+async def cac_capability_qualification(params: dict[str, Any]) -> dict[str, Any]:
+    from asyncio import to_thread
+    try:
+        app_id = _require_app_id(params.get("app_id"))
+        capability_id = _require_capability_id(params.get("capability_id"))
+        raw = await to_thread(
+            CacMissionClient().capability_qualification, app_id, capability_id
+        )
+        current = raw.get("current") if isinstance(raw.get("current"), dict) else {}
+        record = raw.get("record") if isinstance(raw.get("record"), dict) else {}
+        history = [row for row in (raw.get("history") or []) if isinstance(row, dict)]
+        result = {
+            "source": "Mission CAC capability qualification",
+            "retrieved_at": _utc_now(),
+            "app_id": app_id,
+            "capability_id": capability_id,
+            "capability": f"{app_id}:{capability_id}",
+            "state": _text(current.get("state"), 40) or "not_qualified",
+            "current": {
+                "record_id": _text(current.get("record_id"), 80),
+                "qualification_id": _text(current.get("qualification_id"), 100),
+                "lifecycle_status": _text(current.get("lifecycle_status"), 40),
+                "decision": _text(current.get("decision"), 40),
+                "reasons": [_reason_view(row) for row in (current.get("reasons") or [])[:8]
+                            if isinstance(row, dict)],
+                "tested_implementation": (
+                    _tested_implementation_view(current.get("tested_implementation"))
+                    if isinstance(current.get("tested_implementation"), dict)
+                    else _tested_implementation_view(record)
+                ),
+                "reviewer": _reviewer_view(current.get("reviewer") if isinstance(current.get("reviewer"), dict) else record),
+                "authority": _authority_view(current.get("authority") if isinstance(current.get("authority"), dict) else record),
+                "expires_at": _text(record.get("expires_at"), 80),
+                "re_evaluate_at": _text(record.get("re_evaluate_at"), 80),
+                "limitations": [_text(item, 240) for item in (record.get("limitations") or [])[:8]
+                                if isinstance(item, str)],
+                "invalidation_conditions": [
+                    _text(item, 240) for item in (record.get("invalidation_conditions") or [])[:8]
+                    if isinstance(item, str)
+                ],
+                "superseded_by_record_id": _text(record.get("superseded_by_record_id"), 80),
+                "revoked_by_record_id": _text(record.get("revoked_by_record_id"), 80),
+            },
+            "history_count": len(history),
+            "history": [_qualification_history_view(row) for row in history[:8]],
+            "why_unqualified": [_reason_view(row) for row in (raw.get("why_unqualified") or [])[:10]
+                                if isinstance(row, dict)],
+            "evidence_needed": [_text(item, 320) for item in (raw.get("evidence_needed") or [])[:10]
+                                if isinstance(item, str)],
+            "qualification_note": (
+                "Only current means the record is accepted and still matches expiry, authority, "
+                "evidence, manifest scope and observed implementation identity. Stored acceptance "
+                "alone is not current. Qualification never grants execution authorisation."
+            ),
+            "authority_note": _AUTHORITY_NOTE,
+            "execution_authorized": False,
+            "grants_execution_authorization": False,
+        }
+        return _bounded(
+            result,
+            identity=["source", "retrieved_at", "app_id", "capability_id", "state",
+                      "current", "why_unqualified", "evidence_needed",
+                      "qualification_note", "authority_note", "execution_authorized"],
+            hint="Request one exact capability; ask cac_unqualified_capabilities for the ecosystem list.",
+        )
+    except CacClientError as exc:
+        return exc.as_result()
+
+
+@tool(ToolSpec(
+    name="cac_unqualified_capabilities", version="1.0.0",
+    summary="List declared CAC capabilities without a current qualification, with why they are unqualified and the evidence a qualification record would need. Manifest claims and health observations never qualify a capability.",
+    input_schema={"type": "object", "properties": {
+        "limit": {"type": "integer", "minimum": 1, "maximum": 40}},
+        "additionalProperties": False},
+    requires_services=["mission"], tags=["cac", "mission", "read-only", "qualification"], timeout_s=30.0,
+))
+async def cac_unqualified_capabilities(params: dict[str, Any]) -> dict[str, Any]:
+    from asyncio import to_thread
+    try:
+        limit = max(1, min(int(params.get("limit") or 20), 40))
+        raw = await to_thread(CacMissionClient().unqualified_capabilities)
+        rows = [row for row in (raw.get("items") or []) if isinstance(row, dict)]
+        items = [{
+            "capability": _text(row.get("capability"), 180) or
+                          f"{row.get('app_id')}:{row.get('capability_id')}",
+            "app_id": _text(row.get("app_id"), 120),
+            "capability_id": _text(row.get("capability_id"), 160),
+            "declared_participation": row.get("declared_participation"),
+            "state": _text(row.get("state"), 40) or "not_qualified",
+            "reasons": [_reason_view(reason) for reason in (row.get("reasons") or [])[:5]
+                        if isinstance(reason, dict)],
+            "evidence_needed": [_text(item, 300) for item in (row.get("evidence_needed") or [])[:5]
+                                if isinstance(item, str)],
+            "execution_authorized": False,
+        } for row in rows[:limit]]
+        result = {
+            "source": "Mission CAC unqualified capabilities",
+            "retrieved_at": _utc_now(),
+            "declared_capabilities": raw.get("declared_capabilities"),
+            "unqualified": raw.get("unqualified", len(rows)),
+            "returned": len(items),
+            "capabilities": items,
+            "note": (
+                "Unqualified means no accepted, currently applicable capability-specific "
+                "qualification record. App-wide, manifest, conformance and health claims do not qualify."
+            ),
+            "execution_authorized": False,
+        }
+        if len(rows) > len(items):
+            result["truncated"] = True
+            result["narrowing_hint"] = "Use cac_capability_qualification for one app_id/capability_id."
+        return _bounded(
+            result,
+            identity=["source", "retrieved_at", "declared_capabilities", "unqualified",
+                      "returned", "note", "execution_authorized"],
+            hint="Use cac_capability_qualification for one app_id/capability_id.",
+        )
+    except CacClientError as exc:
+        return exc.as_result()
+
+
 __all__ = [
     "CacClientError",
     "CacMissionClient",
@@ -1170,4 +1632,8 @@ __all__ = [
     "cac_dependencies",
     "cac_query",
     "cac_blockers",
+    "cac_qualifications",
+    "cac_qualification_detail",
+    "cac_capability_qualification",
+    "cac_unqualified_capabilities",
 ]
