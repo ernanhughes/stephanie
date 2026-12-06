@@ -347,10 +347,14 @@ def _bounded(result: dict[str, Any], *, identity: list[str], hint: str,
     minimal = {key: result[key] for key in identity if key in result}
     minimal.update({
         "truncated": True,
-        "state": "summary_only",
+        "projection": "summary_only",
         "narrowing_hint": hint,
         "note": "The full catalogue projection exceeded the conversational bound; request one application or a narrower query.",
     })
+    # ``state`` is a domain value for capability qualification. Never overwrite
+    # a real applicability state with a projection label.
+    if "state" not in minimal:
+        minimal["state"] = "summary_only"
     return minimal
 
 
