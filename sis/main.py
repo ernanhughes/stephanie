@@ -92,6 +92,7 @@ except PostgresOperationalError as exc:
         "STEPHANIE_DB_USER, STEPHANIE_DB_NAME."
     ) from exc
 app.state.database_ready = bool(app.state.memory.database_identity()["matches"])
+app.state.identity = health_routes.capture_identity(app)
 app.state.container = ServiceContainer(
     cfg=app.state.cfg, memory=app.state.memory, logger=app.state.logger
 )

@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import datetime
 import logging
+import os
+import sys
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Request
@@ -57,6 +60,161 @@ def _cfg_section(cfg: Any, name: str) -> Dict[str, Any]:
         return dict(section or {})
     except Exception:  # noqa: BLE001
         return {}
+
+
+# ---------------------------------------------------------------- identity
+
+
+STEPHANIE_IDENTITY_SCOPE = (
+    "sis",
+    "stephanie",
+    "config",
+    "tests",
+    "requirements.txt",
+    "requirements_sis.txt",
+    "requirements_docker.txt",
+    "pyproject.toml",
+    "setup.py",
+    "cac_adapter.py",
+    "cultivation-app.json",
+)
+
+
+def _load_identity_core() -> tuple[Any, str, Dict[str, Any]]:
+    """Load the canonical dependency-free identity engine.
+
+    Stephanie's venv does not install the Cultivation package.  The live
+    ecosystem keeps it at ``CAC_SDK_PATH`` (default C:\\Projects\\cultivation\\
+    src); loading it is read-only and identified explicitly in the runtime
+    block.  Failure is explicit and never fabricates a fingerprint.
+    """
+    try:
+        import cultivation.identity as core  # type: ignore
+
+        return core, "installed_package", {"state": "available"}
+    except Exception:
+        pass
+    configured = os.environ.get("CAC_SDK_PATH", "").strip()
+    candidates = [Path(configured).expanduser()] if configured else []
+    candidates.append(Path(r"C:\Projects\cultivation\src"))
+    for candidate in candidates:
+        if (candidate / "cultivation" / "identity.py").is_file():
+            if str(candidate) not in sys.path:
+                sys.path.insert(0, str(candidate))
+            try:
+                import cultivation.identity as core  # type: ignore
+
+                return core, str(candidate), {
+                    "state": "available",
+                    "loaded_from_sibling_checkout": True,
+                    "source": str(candidate),
+                }
+            except Exception as exc:  # noqa: BLE001
+                return None, str(candidate), {
+                    "state": "failed",
+                    "error": f"{type(exc).__name__}: {exc}"[:300],
+                }
+    return None, "", {"state": "unavailable", "error": "Cultivation identity engine not found"}
+
+
+def capture_identity(app: Any) -> Dict[str, Any]:
+    """Capture runtime identity once, before the service starts serving."""
+    root = Path(__file__).resolve().parents[2]
+    core, engine_source, engine_state = _load_identity_core()
+    if core is None:
+        return {
+            "schema": "cac-runtime-identity-v1",
+            "state": "failed",
+            "app_id": "stephanie",
+            "app_version": _stephanie_version(),
+            "repository": str(root),
+            "source_fingerprint": None,
+            "source_revision": None,
+            "qualification_identity": {
+                "state": "unknown",
+                "independent_level": None,
+                "reason": "No independent qualification record is stored.",
+            },
+            "captured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "identity_engine": engine_state,
+            "limitations": [
+                "Runtime identity could not be captured; no source fingerprint is claimed.",
+                engine_state.get("error", "identity engine unavailable"),
+            ],
+        }
+    sdk: Dict[str, Any] = {"name": "cultivation-cac", "state": "unknown"}
+    try:
+        from cultivation.contract import CAC_VERSION, SDK_VERSION  # type: ignore
+
+        sdk = {
+            "name": "cultivation-cac",
+            "version": SDK_VERSION,
+            "contract_version": CAC_VERSION,
+            "state": "available",
+            "engine_source": engine_source,
+        }
+    except Exception:
+        sdk["engine_source"] = engine_source
+    config_paths = [
+        "pyproject.toml",
+        "setup.py",
+        "requirements.txt",
+        "requirements_sis.txt",
+        "config/sis.yaml",
+        "cac_adapter.py",
+        "cultivation-app.json",
+    ]
+    try:
+        deps = core.dependency_identity(root)
+    except Exception as exc:  # noqa: BLE001
+        deps = {"kind": "dependencies", "state": "failed", "fingerprint": None, "error": type(exc).__name__}
+    try:
+        config = core.config_identity(root, config_paths)
+    except Exception as exc:  # noqa: BLE001
+        config = {"kind": "configuration", "state": "failed", "fingerprint": None, "error": type(exc).__name__}
+    identity = core.capture_runtime_identity(
+        "stephanie",
+        kind="service",
+        component="backend",
+        app_version=_stephanie_version(),
+        source_path=root,
+        source_scope=list(STEPHANIE_IDENTITY_SCOPE),
+        repository=str(root),
+        build=core.build_identity(
+            "backend",
+            kind="source-runtime",
+            metadata={"note": "Stephanie runs from its checkout; there is no separate backend artifact."},
+        ),
+        config=config,
+        dependencies=deps,
+        sdk=sdk,
+        entrypoint=str(Path(__file__).resolve()),
+        module_files=[
+            Path(__file__).resolve(),
+            Path(__file__).resolve().parents[1] / "main.py",
+        ],
+        extra_limitations=[
+            "Stephanie runtime identity is process evidence, not independent qualification.",
+            "The CAC qualification/adoption files are owned by a separate commission; identity capture is read-only.",
+            f"Identity engine source: {engine_source or 'not found'}.",
+        ],
+    )
+    identity["identity_engine"] = engine_state
+    identity["implementation_scope"] = list(STEPHANIE_IDENTITY_SCOPE)
+    identity["service"] = {
+        "name": getattr(app, "title", "Stephanie Insight System (SIS)"),
+        "instance": getattr(app.state, "database_ready", None),
+    }
+    return identity
+
+
+def _stephanie_version() -> str:
+    try:
+        import stephanie  # type: ignore
+
+        return str(getattr(stephanie, "__version__", "unknown"))
+    except Exception:
+        return "unknown"
 
 
 def _collect(request: Request) -> Dict[str, Any]:
@@ -167,6 +325,7 @@ def _collect(request: Request) -> Dict[str, Any]:
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "critical_failures": critical_failures,
         "checks": checks,
+        "identity": getattr(state, "identity", None),
     }
 
 
