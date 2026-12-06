@@ -1369,7 +1369,8 @@ async def cac_qualifications(params: dict[str, Any]) -> dict[str, Any]:
         return _bounded(
             result,
             identity=["source", "retrieved_at", "total_matching", "returned",
-                      "state_counts", "qualification_note", "authority_note", "note"],
+                      "state_counts", "qualification_note", "authority_note", "note",
+                      "execution_authorized"],
             hint="Narrow by app_id/capability_id/lifecycle/applicability.",
         )
     except CacClientError as exc:

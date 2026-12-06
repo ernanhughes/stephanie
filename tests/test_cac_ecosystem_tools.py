@@ -562,6 +562,22 @@ def test_qualification_tools_are_read_only_and_bounded(monkeypatch):
     assert result["write_surface"] == "operator_cli_only"
 
 
+def test_truncated_qualification_list_keeps_no_execution_claim(monkeypatch):
+    rows = [
+        {**_QUALIFICATION_RECORD, "record_id": f"cqr_{index:032d}",
+         "qualification_id": f"cq_alpha_{index}", "capability_id": f"alpha.read{index}",
+         "capability": f"alpha:alpha.read{index}"}
+        for index in range(80)
+    ]
+    monkeypatch.setattr(
+        cac.CacMissionClient, "qualifications",
+        lambda self, **_kwargs: {"items": rows, "total": len(rows)},
+    )
+    result = asyncio.run(cac.cac_qualifications({"limit": 25}))
+    assert result["truncated"] is True
+    assert result["execution_authorized"] is False
+
+
 def test_qualification_detail_keeps_reviewer_evidence_and_authority_separate(monkeypatch):
     detail = dict(_QUALIFICATION_RECORD)
     detail["events"] = [{
