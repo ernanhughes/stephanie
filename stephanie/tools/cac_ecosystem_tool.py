@@ -652,9 +652,12 @@ def _authority_view(record: Any) -> dict[str, Any]:
         "authority_enforced": bool(row.get("authority_enforced")),
         "authority_enforcement": _text(row.get("authority_enforcement"), 80)
         or ("local_operator_allowlist" if row.get("authority_enforced") else "procedural_only"),
-        "decision_lifecycle_status": _text(row.get("lifecycle_status"), 40),
+        "decision_lifecycle_status": _text(
+            row.get("decision_lifecycle_status") or row.get("lifecycle_status"), 40
+        ),
         "authority_effect": _text(row.get("authority_effect"), 60)
-        or ("accepted_decision" if row.get("lifecycle_status") == "accepted"
+        or ("accepted_decision"
+            if (row.get("decision_lifecycle_status") or row.get("lifecycle_status")) == "accepted"
             else "no_accepted_decision"),
         "note": "Authority enforcement is not the same as an accepted decision.",
     }
