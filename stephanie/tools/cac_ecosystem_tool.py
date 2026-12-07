@@ -1703,3 +1703,130 @@ __all__ = [
     "cac_capability_qualification",
     "cac_unqualified_capabilities",
 ]
+
+
+# ---------------------------------------------------------------------------
+# CAC-06C-03: explicitly configured governed read-only pilot capability.
+# The model cannot choose the caller, authority, approval reference or endpoint.
+# ---------------------------------------------------------------------------
+
+_PILOT_CAPABILITIES = {
+    "check:check.capabilities": ("check", "check.capabilities"),
+    "check:check.identity": ("check", "check.identity"),
+    "cultivation:cultivation.describe": ("cultivation", "cultivation.describe"),
+    "cultivation:cultivation.selftest": ("cultivation", "cultivation.selftest"),
+}
+
+
+def _pilot_config() -> dict[str, str]:
+    return {
+        "enabled": os.environ.get("MC_CAC_PILOT_ENABLED", ""),
+        "token": os.environ.get("MC_CAC_CALLER_TOKEN", ""),
+        "authority_id": os.environ.get("MC_CAC_PILOT_AUTHORITY_ID", ""),
+        "approval_ref": os.environ.get("MC_CAC_PILOT_APPROVAL_REF", ""),
+    }
+
+
+@tool(ToolSpec(
+    name="governed_pilot_capability", version="1.0.0",
+    summary=("Invoke one explicitly pre-authorised read-only pilot capability through Mission's "
+             "governed preflight and execution path. Disabled unless the operator configures a "
+             "caller token, authority and approval reference. The model cannot choose permissions."),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "capability": {"type": "string", "enum": sorted(_PILOT_CAPABILITIES)},
+        },
+        "required": ["capability"],
+        "additionalProperties": False,
+    },
+    requires_services=["mission"], tags=["governed", "pilot", "read-only"], timeout_s=120.0,
+))
+async def governed_pilot_capability(params: dict[str, Any]) -> dict[str, Any]:
+    from asyncio import to_thread
+
+    config = _pilot_config()
+    capability = str(params.get("capability") or "")
+    if capability not in _PILOT_CAPABILITIES:
+        return {"available": False, "code": "PILOT_CAPABILITY_NOT_ALLOWED", "execution_authorized": False}
+    if config["enabled"] != "1" or not config["token"] or not config["authority_id"] or not config["approval_ref"]:
+        return {
+            "available": False,
+            "code": "PILOT_NOT_CONFIGURED",
+            "message": "Governed pilot execution is disabled until the operator configures token, authority and approval.",
+            "execution_authorized": False,
+        }
+    app_id, capability_id = _PILOT_CAPABILITIES[capability]
+
+    def invoke() -> dict[str, Any]:
+        base = _base_url(dict(_MISSION_CONFIG))
+        body = {
+            "request_id": "stephanie-pilot-" + _utc_now().replace(":", "").replace("-", "").replace(".", ""),
+            "app_id": app_id,
+            "capability_id": capability_id,
+            "inputs": {},
+            "authority_id": config["authority_id"],
+            "approval_ref": config["approval_ref"],
+            "timeout_seconds": 30,
+            "max_output_bytes": 200000,
+        }
+        headers = {"Authorization": "Bearer " + config["token"]}
+        with httpx.Client(timeout=60.0, trust_env=False, follow_redirects=False) as client:
+            with client.stream("POST", base + "/api/cac/invocations/preflight", json=body, headers=headers) as response:
+                raw = _read_json(response)
+            if raw.get("status") != "preflight_passed":
+                return {
+                    "available": True,
+                    "executed": False,
+                    "preflight": {
+                        "status": raw.get("status"),
+                        "reason": (raw.get("decision") or {}).get("reason"),
+                    },
+                    "execution_authorized": False,
+                }
+            invocation_id = str(raw.get("invocation_id") or "")
+            if not invocation_id:
+                return {"available": False, "code": "PILOT_PREFLIGHT_INVALID", "execution_authorized": False}
+            with client.stream(
+                "POST", base + f"/api/cac/invocations/{quote(invocation_id, safe='')}/execute",
+                headers=headers,
+            ) as response:
+                completed = _read_json(response)
+        execution = completed.get("execution") or {}
+        return {
+            "available": True,
+            "executed": True,
+            "capability": capability,
+            "invocation_id": invocation_id,
+            "status": completed.get("status"),
+            "output_digest": completed.get("output_digest"),
+            "isolation": execution.get("isolation"),
+            "error": completed.get("error"),
+            "execution_authorized": False,
+            "note": "Governed read-only pilot execution. Qualification and authority remain separate.",
+        }
+
+    try:
+        return await to_thread(invoke)
+    except (CacClientError, httpx.HTTPError, ValueError) as exc:
+        return {
+            "available": False,
+            "code": "PILOT_EXECUTION_FAILED",
+            "message": type(exc).__name__,
+            "execution_authorized": False,
+        }
+
+
+def _read_json(response: httpx.Response) -> dict[str, Any]:
+    chunks = bytearray()
+    for chunk in response.iter_bytes():
+        chunks.extend(chunk)
+        if len(chunks) > _MAX_RESPONSE_BYTES:
+            raise CacClientError("CAC_RESPONSE_TOO_LARGE", "Mission response exceeded the size bound.")
+    try:
+        value = json.loads(chunks.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise CacClientError("CAC_RESPONSE_INVALID", "Mission response was not valid JSON.") from exc
+    if not isinstance(value, dict):
+        raise CacClientError("CAC_RESPONSE_INVALID", "Mission response was not a JSON object.")
+    return value

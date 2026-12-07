@@ -684,3 +684,45 @@ def test_qualification_ids_and_capabilities_are_validated_before_network(monkeyp
         "app_id": "alpha", "capability_id": "alpha:read",
     }))
     assert result["error"]["code"] == "CAC_INVALID_CAPABILITY_ID"
+
+
+def test_governed_pilot_tool_is_disabled_without_operator_configuration(monkeypatch):
+    for key in (
+        "MC_CAC_PILOT_ENABLED", "MC_CAC_CALLER_TOKEN",
+        "MC_CAC_PILOT_AUTHORITY_ID", "MC_CAC_PILOT_APPROVAL_REF",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    result = asyncio.run(cac.governed_pilot_capability({"capability": "check:check.capabilities"}))
+    assert result["available"] is False
+    assert result["code"] == "PILOT_NOT_CONFIGURED"
+    assert result["execution_authorized"] is False
+
+
+def test_governed_pilot_tool_uses_operator_configured_authority(monkeypatch):
+    for key, value in {
+        "MC_CAC_PILOT_ENABLED": "1",
+        "MC_CAC_CALLER_TOKEN": "test-token",
+        "MC_CAC_PILOT_AUTHORITY_ID": "authority-1",
+        "MC_CAC_PILOT_APPROVAL_REF": "approval:1",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/cac/invocations/preflight":
+            return httpx.Response(200, json={
+                "status": "preflight_passed", "invocation_id": "inv_test",
+                "decision": {"allowed": True},
+            })
+        if request.url.path == "/api/cac/invocations/inv_test/execute":
+            return httpx.Response(200, json={
+                "status": "completed", "output_digest": "sha256:" + "a" * 64,
+                "execution": {"isolation": {"level": "docker", "network": "none"}},
+            })
+        return httpx.Response(404, json={})
+
+    _install_transport(monkeypatch, handler)
+    result = asyncio.run(cac.governed_pilot_capability({"capability": "check:check.capabilities"}))
+    assert result["executed"] is True
+    assert result["status"] == "completed"
+    assert result["execution_authorized"] is False
+    assert result["isolation"]["level"] == "docker"
