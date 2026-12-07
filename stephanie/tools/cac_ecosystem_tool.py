@@ -1712,9 +1712,8 @@ __all__ = [
 
 _PILOT_CAPABILITIES = {
     "check:check.capabilities": ("check", "check.capabilities"),
-    "check:check.identity": ("check", "check.identity"),
     "cultivation:cultivation.describe": ("cultivation", "cultivation.describe"),
-    "cultivation:cultivation.selftest": ("cultivation", "cultivation.selftest"),
+    "cultivation:cultivation.conformance": ("cultivation", "cultivation.conformance"),
 }
 
 
@@ -1724,6 +1723,7 @@ def _pilot_config() -> dict[str, str]:
         "token": os.environ.get("MC_CAC_CALLER_TOKEN", ""),
         "authority_id": os.environ.get("MC_CAC_PILOT_AUTHORITY_ID", ""),
         "approval_ref": os.environ.get("MC_CAC_PILOT_APPROVAL_REF", ""),
+        "manifest_path": os.environ.get("MC_CAC_PILOT_MANIFEST_PATH", ""),
     }
 
 
@@ -1757,6 +1757,16 @@ async def governed_pilot_capability(params: dict[str, Any]) -> dict[str, Any]:
             "execution_authorized": False,
         }
     app_id, capability_id = _PILOT_CAPABILITIES[capability]
+    inputs: dict[str, Any] = {}
+    if capability == "cultivation:cultivation.describe":
+        if not config["manifest_path"]:
+            return {
+                "available": False,
+                "code": "PILOT_INPUT_REQUIRED",
+                "message": "The operator must configure MC_CAC_PILOT_MANIFEST_PATH for describe.",
+                "execution_authorized": False,
+            }
+        inputs["manifest_path"] = config["manifest_path"]
 
     def invoke() -> dict[str, Any]:
         base = _base_url(dict(_MISSION_CONFIG))
@@ -1764,7 +1774,7 @@ async def governed_pilot_capability(params: dict[str, Any]) -> dict[str, Any]:
             "request_id": "stephanie-pilot-" + _utc_now().replace(":", "").replace("-", "").replace(".", ""),
             "app_id": app_id,
             "capability_id": capability_id,
-            "inputs": {},
+            "inputs": inputs,
             "authority_id": config["authority_id"],
             "approval_ref": config["approval_ref"],
             "timeout_seconds": 30,
