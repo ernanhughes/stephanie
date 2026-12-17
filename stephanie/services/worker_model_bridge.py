@@ -1,23 +1,22 @@
-"""Bridge to the local Worker's model runtime (free OpenCode routes).
+"""Bridge to the local Worker model runtime.
 
-Policy (agreed with the operator): **prefer a free OpenCode route when one is
-admissible, and fall back to Stephanie's normal provider (Ollama) otherwise.**
+Primary path (WORKER-ROUTING-03): :meth:`WorkerModelBridge.submit_governed`
+submits a Work request with ``execution: {backend: "model", policy: <name>}``
+and the caller's data policy. Worker (``C:\\Projects\\worker``) owns provider
+selection, free-first routing, the single preferred model and spending
+authority (``worker.models.yaml``); this bridge never selects a physical model
+for that path. The returned :class:`WorkerModelResult` retains Worker's
+observed model identity, provider, policy, cost and usage rather than just the
+generated text, and a Worker BLOCKED/failure is raised as a controlled
+:class:`WorkerGovernedError` carrying Worker's failure code.
 
-Worker (``C:\\Projects\\worker``) is a loopback-only, unauthenticated service.
-It exposes model *discovery* and *probing* over HTTP, but it has **no standalone
-completion endpoint**: models are invoked inside a Work task through its
-``CALL_MODEL`` capability. This bridge therefore:
+Legacy path (deprecated, kept for compatibility): discovery/probing of free
+OpenCode CLI models and local cheapest-paid route selection via
+:meth:`WorkerModelBridge.select_route`, :meth:`WorkerModelBridge.select_free_route`
+and :meth:`WorkerModelBridge.submit_prompt`. It duplicates routing decisions
+Worker now owns; do not use it for new call sites.
 
-* discovers free routes via ``GET /v1/models/cli?free=true``
-* verifies one is actually callable via ``POST /v1/models/probe``
-  (free routes have historically been denied through this API path, so probing
-  is mandatory before routing anything to them)
-* submits work via ``POST /v1/work`` when a route is admissible
-* exposes a :class:`~stephanie.models.provider.ModelProvider` for the model
-  runtime, and raises :class:`FreeRouteUnavailable` so callers fall back
-
-Nothing here is invoked at import time, and the bridge is inert until a free
-route is admissible.
+Nothing here is invoked at import time.
 """
 
 from __future__ import annotations
@@ -25,8 +24,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Iterable, Optional
 
 from stephanie.models.exceptions import ProviderInvocationError
@@ -41,9 +41,19 @@ log = logging.getLogger(__name__)
 DEFAULT_WORKER_BASE_URL = "http://127.0.0.1:7317"
 FREE_ROUTE_DATA_POLICY = "training_allowed"
 # Paid fallback is restricted to a single provider and a hard price cap.
+# Deprecated along with local route selection: Worker owns spending policy.
 DEFAULT_PAID_PROVIDER = "opencode-go"
 DEFAULT_MAX_PRICE_USD_PER_MILLION = 0.40
 _ADMISSIBLE_STATUSES = {"OK", "PASSED", "SUCCESS", "SUCCEEDED"}
+
+# Governed submission defaults (WORKER-ROUTING-03).
+WORK_REQUEST_SCHEMA = "worker.work-request.v1"
+DEFAULT_GOVERNED_POLICY = "default"
+# Fail closed: content is private unless the caller explicitly classifies it.
+DEFAULT_DATA_POLICY = "private"
+GOVERNED_DATA_POLICIES = frozenset({"training_allowed", "private", "local_only"})
+_WORK_SUCCESS_STATUSES = frozenset({"AWAITING_ACCEPTANCE", "ACCEPTED"})
+_WORK_FAILURE_STATUSES = frozenset({"BLOCKED", "FAILED", "REJECTED"})
 
 
 class FreeRouteUnavailable(RuntimeError):
@@ -86,6 +96,243 @@ class FreeRoute:
         return self.data_policy == FREE_ROUTE_DATA_POLICY
 
 
+class WorkerGovernedError(ProviderInvocationError):
+    """Controlled failure from a governed Worker submission.
+
+    ``code`` is Worker's own failure code when Worker produced one (for
+    example ``free_pool_insufficient``, ``data_policy_violation`` or
+    ``spending_not_authorized``). It is never replaced by a generic message,
+    so a caller can distinguish a policy block from a transport failure.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str = "",
+        *,
+        provider: str = "worker",
+        model_id: str = "",
+        evidence: Optional[dict] = None,
+    ):
+        super().__init__(provider, model_id, f"{code}: {message}" if message else code)
+        self.code = str(code)
+        self.detail = str(message)
+        self.evidence = dict(evidence or {})
+
+    def with_identity(self, provider: str, model_id: str) -> "WorkerGovernedError":
+        """Return the same controlled failure attributed to a provider/model."""
+        return type(self)(
+            self.code,
+            self.detail,
+            provider=provider,
+            model_id=model_id,
+            evidence=self.evidence,
+        )
+
+
+class WorkerModelBlocked(WorkerGovernedError):
+    """Worker executed (or refused) the request without producing model output."""
+
+
+class WorkerRequestRejected(WorkerGovernedError):
+    """Worker rejected the request or returned an unreadable response."""
+
+
+class WorkerUnavailable(WorkerGovernedError):
+    """Worker could not be reached at all (transport failure)."""
+
+
+@dataclass(frozen=True)
+class WorkerModelResult:
+    """Observed outcome of one governed Worker model call.
+
+    The identity fields come from Worker's ``model_execution`` record, which is
+    what actually answered; they are not copied from the request.
+    """
+
+    text: str
+    status: str
+    policy: str
+    requested_route: str = ""
+    requested_model: str = ""
+    requested_provider: str = ""
+    observed_id: str = ""
+    observed_model: str = ""
+    observed_provider: str = ""
+    matches_request: Any = None
+    family: str = "unknown"
+    economic_tier: str = ""
+    cost_status: str = ""
+    cost_amount: Optional[float] = None
+    cost_amount_known: bool = False
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    usage: dict = field(default_factory=dict)
+    cost: dict = field(default_factory=dict)
+    latency_ms: Optional[float] = None
+    execution_state: str = ""
+    fallback_path: tuple = ()
+    request_id: str = ""
+    work_id: str = ""
+
+    def as_metadata(self) -> dict:
+        """Safe execution evidence (never the prompt or generated text)."""
+        return {
+            "worker_governed": True,
+            "status": self.status,
+            "policy": self.policy,
+            "requested_route": self.requested_route,
+            "requested_model": self.requested_model,
+            "requested_provider": self.requested_provider,
+            "observed_id": self.observed_id,
+            "observed_model": self.observed_model,
+            "observed_provider": self.observed_provider,
+            "matches_request": self.matches_request,
+            "model_family": self.family,
+            "economic_tier": self.economic_tier,
+            "cost_status": self.cost_status,
+            "cost": dict(self.cost),
+            "usage": dict(self.usage),
+            "latency_ms": self.latency_ms,
+            "execution_state": self.execution_state,
+            "fallback_path": list(self.fallback_path),
+            "work_request_id": self.request_id,
+            "work_id": self.work_id,
+        }
+
+    @classmethod
+    def from_work_result(cls, payload: dict, *, policy: str) -> "WorkerModelResult":
+        """Parse a ``worker.work-result.v1`` payload or raise a controlled error."""
+        if not isinstance(payload, dict):
+            raise WorkerRequestRejected(
+                "invalid_worker_response", "Worker response was not a JSON object"
+            )
+        execution = _model_execution(payload)
+        work_status = str(payload.get("status") or "")
+        model_status = str(execution.get("status") or "")
+        evidence = {
+            "work_status": work_status or None,
+            "model_status": model_status or None,
+            "execution_state": execution.get("execution_state"),
+            "requested": _as_dict(execution.get("requested")),
+            "observed": _as_dict(execution.get("observed")),
+            "fallback_path": execution.get("fallback_path"),
+        }
+        if work_status in _WORK_FAILURE_STATUSES or model_status == "BLOCKED":
+            raise WorkerModelBlocked(
+                _failure_code(payload, execution),
+                _failure_message(payload, execution),
+                evidence=evidence,
+            )
+        if work_status not in _WORK_SUCCESS_STATUSES:
+            raise WorkerRequestRejected(
+                "invalid_worker_response",
+                f"unexpected Work status: {work_status or 'missing'}",
+                evidence=evidence,
+            )
+
+        requested = _as_dict(execution.get("requested"))
+        observed = _as_dict(execution.get("observed"))
+        cost = _as_dict(execution.get("cost"))
+        usage = _as_dict(execution.get("usage"))
+        observed_model = str(observed.get("model") or execution.get("model") or "")
+        observed_provider = str(observed.get("provider") or execution.get("provider") or "")
+        text = _result_text(payload, execution)
+        if not text:
+            raise WorkerModelBlocked(
+                "empty_output",
+                "Worker reported success without model output",
+                evidence=evidence,
+            )
+
+        amount = cost.get("amount")
+        return cls(
+            text=text,
+            status=model_status or work_status,
+            policy=str(requested.get("policy") or policy),
+            requested_route=str(requested.get("route") or ""),
+            requested_model=str(requested.get("model") or ""),
+            requested_provider=str(requested.get("provider") or ""),
+            observed_id=str(observed.get("id") or ""),
+            observed_model=observed_model,
+            observed_provider=observed_provider,
+            matches_request=observed.get("matches_request"),
+            family=str(observed.get("family") or "unknown"),
+            economic_tier=str(cost.get("economic_tier") or ""),
+            cost_status=str(cost.get("status") or ""),
+            cost_amount=float(amount) if isinstance(amount, (int, float)) else None,
+            cost_amount_known=bool(cost.get("amount_known")),
+            input_tokens=_optional_int(usage.get("input_tokens")),
+            output_tokens=_optional_int(usage.get("output_tokens")),
+            total_tokens=_optional_int(usage.get("total_tokens")),
+            usage=usage,
+            cost=cost,
+            latency_ms=(
+                float(execution["latency_ms"])
+                if isinstance(execution.get("latency_ms"), (int, float))
+                else None
+            ),
+            execution_state=str(execution.get("execution_state") or ""),
+            fallback_path=tuple(
+                str(item) for item in (execution.get("fallback_path") or []) if isinstance(item, str)
+            ),
+            request_id=str(payload.get("request_id") or ""),
+            work_id=str(payload.get("work_id") or ""),
+        )
+
+
+def _as_dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _optional_int(value: Any) -> Optional[int]:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _model_execution(payload: dict) -> dict:
+    """Worker keeps the runtime record top-level and, for some results, under output."""
+    execution = _as_dict(payload.get("model_execution"))
+    if execution:
+        return execution
+    return _as_dict(_as_dict(payload.get("output")).get("model_execution"))
+
+
+def _failure_code(payload: dict, execution: dict) -> str:
+    unresolved = payload.get("unresolved")
+    if isinstance(unresolved, list):
+        for row in unresolved:
+            if isinstance(row, dict) and row.get("code"):
+                return str(row["code"])
+    error = _as_dict(execution.get("error"))
+    if error.get("type"):
+        return str(error["type"])
+    status = str(payload.get("status") or execution.get("status") or "")
+    return status.lower() or "worker_model_failed"
+
+
+def _failure_message(payload: dict, execution: dict) -> str:
+    unresolved = payload.get("unresolved")
+    if isinstance(unresolved, list):
+        for row in unresolved:
+            if isinstance(row, dict) and row.get("message"):
+                return str(row["message"])
+    error = _as_dict(execution.get("error"))
+    if error.get("message"):
+        return str(error["message"])
+    return str(payload.get("message") or "Worker did not produce model output")
+
+
+def _result_text(payload: dict, execution: dict) -> str:
+    output = payload.get("output")
+    if isinstance(output, str) and output.strip():
+        return output.strip()
+    response = execution.get("response")
+    if isinstance(response, str) and response.strip():
+        return response.strip()
+    return _extract_output_text(payload)
+
+
 def _probe_succeeded(result: dict) -> bool:
     """True only when Worker reports the route was probed and is admissible."""
     rows = (result or {}).get("results") or []
@@ -100,7 +347,12 @@ def _probe_succeeded(result: dict) -> bool:
 
 
 class WorkerModelBridge:
-    """Discover, probe and invoke free models through the loopback Worker."""
+    """Submit governed model work to the loopback Worker.
+
+    The governed path (:meth:`submit_governed`) is the supported interface.
+    Legacy discovery/probing and local free/paid route selection remain for
+    compatibility with existing callers.
+    """
 
     def __init__(
         self,
@@ -179,6 +431,10 @@ class WorkerModelBridge:
     ) -> list[FreeRoute]:
         """Cheapest non-free routes for ``provider`` within a hard price cap.
 
+        .. deprecated::
+            Local paid-route selection duplicates Worker's spending policy.
+            Use :meth:`submit_governed`.
+
         Uses Worker's own price model (``max_price`` + ``sort=price``) rather than
         a nominated model name, so the cheapest eligible route is chosen from
         whatever the provider currently offers. Worker's probe endpoint only
@@ -239,6 +495,11 @@ class WorkerModelBridge:
         preferred_model: str = "",
     ) -> Optional[FreeRoute]:
         """Select a route under the free/paid policy flags.
+
+        .. deprecated::
+            Stephanie-local route selection. Worker owns free-first routing,
+            the preferred model and spending authority; use
+            :meth:`submit_governed`.
 
         An explicit ``preferred_model`` is honoured first (it is the operator's
         named choice, so it is not subject to the price cap), gated only by
@@ -302,6 +563,10 @@ class WorkerModelBridge:
     ) -> Optional[FreeRoute]:
         """Return the first free route that probes as admissible, else ``None``.
 
+        .. deprecated::
+            Local route selection. Use :meth:`submit_governed`, which lets
+            Worker resolve the route from its policy and verified free pool.
+
         Falls back silently (returns ``None``) on any Worker/network problem, and
         negative-caches for ``cache_ttl_seconds`` so every call does not re-probe.
         """
@@ -343,10 +608,93 @@ class WorkerModelBridge:
         return None
 
     # ------------------------------------------------------------------
-    # invocation (through Worker's Work contract)
+    # governed invocation (Worker owns routing, WORKER-ROUTING-03)
+    # ------------------------------------------------------------------
+    def submit_governed(
+        self,
+        prompt: str,
+        *,
+        app: str = "stephanie",
+        policy: str = DEFAULT_GOVERNED_POLICY,
+        data_policy: str = DEFAULT_DATA_POLICY,
+        timeout_ms: Optional[int] = None,
+        max_output_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> WorkerModelResult:
+        """Submit one model call to Worker without naming a physical model.
+
+        The request carries only the application identity, a named Worker
+        policy and the caller's data policy::
+
+            execution:  {"backend": "model", "policy": "<policy>"}
+            parameters: {"data_policy": "<data_policy>", ...}
+
+        Worker resolves the route from its own policy/free pool and records the
+        observed identity. ``data_policy`` defaults to ``private`` so content
+        cannot reach a training-enabled free route unless the caller explicitly
+        classifies it as ``training_allowed``.
+
+        Returns :class:`WorkerModelResult` with the observed model identity,
+        provider, policy, cost and usage. Raises :class:`WorkerModelBlocked`
+        (Worker's failure code), :class:`WorkerRequestRejected` (HTTP/protocol
+        error) or :class:`WorkerUnavailable` (transport failure).
+        """
+        if data_policy not in GOVERNED_DATA_POLICIES:
+            raise ValueError(
+                f"unsupported Worker data policy {data_policy!r}; "
+                f"expected one of {sorted(GOVERNED_DATA_POLICIES)}"
+            )
+        parameters: dict = {"data_policy": data_policy}
+        if timeout_ms is not None:
+            parameters["timeout_ms"] = max(1, min(180_000, int(timeout_ms)))
+        if max_output_tokens is not None:
+            parameters["max_output_tokens"] = max(1, int(max_output_tokens))
+        if temperature is not None:
+            parameters["temperature"] = float(temperature)
+        body = {
+            "schema": WORK_REQUEST_SCHEMA,
+            "app": app,
+            "objective": prompt,
+            # No "model": Worker owns route selection. Naming a route here
+            # would bypass its policy, pool and spending authority.
+            "execution": {"backend": "model", "policy": str(policy)},
+            "parameters": parameters,
+            "options": {"acceptance": "automatic"},
+        }
+        try:
+            response = self._http().post(
+                f"{self.base_url}/v1/work", json=body, timeout=self.probe_timeout
+            )
+        except Exception as exc:
+            raise WorkerUnavailable(
+                "worker_unavailable",
+                f"Worker is not reachable: {type(exc).__name__}: {exc}",
+                evidence={"base_url": self.base_url},
+            ) from exc
+
+        status_code = int(getattr(response, "status_code", 200) or 200)
+        try:
+            payload = response.json()
+        except Exception:
+            payload = None
+        if status_code >= 400:
+            error = _as_dict(_as_dict(payload).get("error"))
+            raise WorkerRequestRejected(
+                str(error.get("code") or f"http_{status_code}"),
+                str(error.get("message") or f"Worker returned HTTP {status_code}"),
+                evidence={"http_status": status_code},
+            )
+        return WorkerModelResult.from_work_result(payload, policy=str(policy))
+
+    # ------------------------------------------------------------------
+    # legacy invocation (local route selection: deprecated)
     # ------------------------------------------------------------------
     def submit_prompt(self, prompt: str, *, route: FreeRoute, app: str = "stephanie") -> str:
         """Run a prompt through Worker for ``route`` and return the result text.
+
+        .. deprecated::
+            Selects and names a physical model locally. Use
+            :meth:`submit_governed`, which lets Worker own routing.
 
         Worker invokes models inside a Work task, so this posts a Work request
         whose objective is the prompt and whose execution selects the route.
@@ -402,11 +750,27 @@ def _extract_output_text(payload: dict) -> str:
 
 
 class WorkerModelProvider(ModelProvider):
-    """Model-runtime provider that routes through the local Worker when free is available."""
+    """Model-runtime provider that submits governed model calls to the local Worker.
 
-    def __init__(self, bridge: WorkerModelBridge, *, provider_name: str = "worker"):
+    The provider names no physical model and performs no local route selection:
+    :meth:`invoke` sends Worker's policy name and the caller's data policy, then
+    records the identity Worker observed. A Worker BLOCKED/failure is raised as
+    a :class:`WorkerGovernedError` carrying Worker's failure code; it is never
+    converted into a different model's answer.
+    """
+
+    def __init__(
+        self,
+        bridge: WorkerModelBridge,
+        *,
+        provider_name: str = "worker",
+        policy: str = DEFAULT_GOVERNED_POLICY,
+        data_policy: str = DEFAULT_DATA_POLICY,
+    ):
         self.bridge = bridge
         self._provider_name = provider_name
+        self._policy = policy
+        self._data_policy = data_policy
 
     def supports(self, model: Model) -> bool:
         return model.provider == self._provider_name
@@ -420,30 +784,49 @@ class WorkerModelProvider(ModelProvider):
 
     async def invoke(self, request: ModelRequest) -> ModelResponse:
         model = request.model if isinstance(request.model, Model) else Model.from_ref(str(request.model))
-        route = self.bridge.select_route(allow_paid=True)
-        if route is None:
-            raise ProviderInvocationError(
-                self._provider_name, model.id, "no eligible free or capped paid route"
-            )
         prompt = request.prompt or next(
             (m.content for m in reversed(request.messages or []) if m.role == "user"), ""
         )
+        if not str(prompt).strip():
+            raise ProviderInvocationError(self._provider_name, model.id, "empty prompt")
+        request_metadata = dict(request.metadata or {})
+        policy = str(request_metadata.get("worker_policy") or self._policy)
+        data_policy = str(request_metadata.get("data_policy") or self._data_policy)
+        timeout_ms = request_metadata.get("timeout_ms")
         started = time.perf_counter()
         try:
-            text = await asyncio.to_thread(self.bridge.submit_prompt, prompt, route=route)
-        except FreeRouteUnavailable as exc:
-            raise ProviderInvocationError(self._provider_name, model.id, str(exc)) from exc
+            result = await asyncio.to_thread(
+                self.bridge.submit_governed,
+                prompt,
+                policy=policy,
+                data_policy=data_policy,
+                timeout_ms=int(timeout_ms) if isinstance(timeout_ms, (int, float)) else None,
+                max_output_tokens=request.max_tokens,
+                temperature=request.temperature,
+            )
+        except WorkerGovernedError as exc:
+            raise exc.with_identity(self._provider_name, model.id) from exc
         latency_ms = (time.perf_counter() - started) * 1000.0
+        usage = ModelUsage(
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+            total_tokens=result.total_tokens,
+            latency_ms=result.latency_ms if result.latency_ms is not None else latency_ms,
+        )
+        if result.cost_amount_known and result.cost_amount is not None:
+            usage.estimated_cost_usd = Decimal(str(result.cost_amount))
+        metadata = result.as_metadata()
+        metadata["worker_provider"] = self._provider_name
         return ModelResponse(
-            request_id=request.trace_id or "",
-            model_id=route.id,
-            provider=self._provider_name,
-            output_text=text,
-            usage=ModelUsage(latency_ms=latency_ms),
+            request_id=request.trace_id or result.request_id,
+            model_id=result.observed_id or result.observed_model or model.id,
+            provider=result.observed_provider or self._provider_name,
+            output_text=result.text,
+            usage=usage,
             latency_ms=latency_ms,
             finish_reason="stop",
             created_at=datetime.now(timezone.utc),
-            metadata={"free_route": route.id, "data_policy": route.data_policy},
+            metadata=metadata,
         )
 
 
@@ -454,6 +837,9 @@ def prefer_free_route(
     logger: logging.Logger | None = None,
 ) -> Optional[FreeRoute]:
     """Convenience: return an admissible free route, or ``None`` to fall back.
+
+    .. deprecated::
+        Local route selection. Use :meth:`WorkerModelBridge.submit_governed`.
 
     Never raises for the "no free route" case — callers treat ``None`` as
     "use the normal provider".

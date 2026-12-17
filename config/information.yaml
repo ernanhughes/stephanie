@@ -21,25 +21,31 @@ embeddings:
   backend: hnet
 
 # Optional Worker-backed model routing (see docs/worker-free-models.md).
-# Disabled by default: Stephanie uses its normal provider (Ollama). Enable per
-# run, e.g.  python -m stephanie.main --config-name information \
-#             model_defaults.enabled=true model_defaults.allow_paid=true
+# Worker owns provider selection, free-first routing, the single preferred
+# model and spending authority in C:\Projects\worker\worker.models.yaml.
+# Stephanie only names an application policy and a data policy here; it never
+# pins a model and never authorises a paid route.
+#
+# Intentionally disabled for the ordinary paper pipeline:
+#   * Worker's bundled default policy resolves its verified free pool, and
+#     those routes are training_allowed. Ordinary pipeline content is treated
+#     as private (the submission default), so Worker blocks it by design
+#     rather than sending it to a training-enabled route.
+#   * Subscription/paid policies require deployment-level owner authority
+#     (WORKER_OWNER_AUTHORIZED_POLICIES) in the Worker process. A Stephanie
+#     config must never grant that authority.
+# Enable per run only when an owner-approved private-capable Worker policy
+# exists:  python -m stephanie.main --config-name information \
+#           model_defaults.enabled=true
 model_defaults:
-  # Default: route the paper pipeline to the cheapest eligible opencode-go route.
-  # Free routes are currently all BLOCKED, so this uses the paid fallback.
-  # Turn off with: model_defaults.enabled=false
-  enabled: true
+  enabled: false
   worker_base_url: "http://127.0.0.1:7317"
-  allow_free: true
-  allow_paid: true
-  paid_provider: "opencode-go"
-  max_price_usd_per_million: 0.40
-  # Pin one route (free or paid). Honoured first and exempt from the price cap,
-  # gated only by allow_paid for a paid route.
-  # NOTE: "opencode-go/deepseek-v4.1-flash-free" does not exist; the only free
-  # DeepSeek V4.1 Flash is "opencode/deepseek-v4.1-flash-free" and every free
-  # route currently probes BLOCKED. The working twin is the paid route below.
-  preferred_model: "opencode-go/muse-spark-1.3-contributor"
+  # Named Worker policy; Worker chooses the model behind it.
+  policy: "default"
+  # Worker data policy for submitted content: private | local_only |
+  # training_allowed. "private" refuses training-enabled free routes. A caller
+  # may override per call with context["worker_data_policy"].
+  data_policy: "private"
 
 
 # ---------------------------------------------------------------------

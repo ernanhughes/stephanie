@@ -42,9 +42,11 @@ class LLMService(Service):
         self.container = container
         self.logger = logger
         self._initialized = False
-        # Optional Worker-backed model routing (free OpenCode first, then a
-        # capped paid opencode-go route). Disabled by default; see
-        # config/config.yaml `model_defaults` and docs/worker-free-models.md.
+        # Optional Worker-backed model routing. When enabled, Worker owns
+        # provider selection, free-first routing, the preferred model and
+        # spending authority; Stephanie sends only a policy name and a data
+        # policy. Disabled by default; see `model_defaults` in the config and
+        # docs/worker-free-models.md.
         self._model_defaults: Dict[str, Any] = dict(self.cfg.get("model_defaults") or {})
         self._worker_bridge = None
         from stephanie.services.free_first_chat import FreeFirstChatRouter
@@ -93,35 +95,50 @@ class LLMService(Service):
             )
         return self._worker_bridge
 
-    def _try_worker_model_defaults(self, prompt: str) -> Optional[str]:
-        """Return generated text from a free/paid Worker route, or ``None`` to fall back.
-
-        Never raises: any problem (Worker down, no eligible route, invocation
-        error) returns ``None`` so the caller uses its normal provider.
-        """
-        from stephanie.services.worker_model_bridge import (
-            DEFAULT_MAX_PRICE_USD_PER_MILLION,
-            DEFAULT_PAID_PROVIDER,
+    def _worker_data_policy(self, context: Dict[str, Any]) -> str:
+        """Worker data policy for this call: caller, then config, then private."""
+        return str(
+            (context or {}).get("worker_data_policy")
+            or self._model_defaults.get("data_policy")
+            or "private"
         )
 
-        try:
-            bridge = self._bridge()
-            route = bridge.select_route(
-                allow_free=bool(self._model_defaults.get("allow_free", True)),
-                allow_paid=bool(self._model_defaults.get("allow_paid", False)),
-                provider=str(self._model_defaults.get("paid_provider") or DEFAULT_PAID_PROVIDER),
-                max_price_usd_per_million=float(
-                    self._model_defaults.get("max_price_usd_per_million", DEFAULT_MAX_PRICE_USD_PER_MILLION)
-                ),
-            )
-            if route is None:
-                return None
-            self._model_defaults["_last_route"] = route.id
-            self.logger.log("LLMWorkerRoute", {"route": route.id, "tier": route.tier})
-            return bridge.submit_prompt(prompt, route=route)
-        except Exception as exc:
-            self.logger.log("LLMWorkerRouteFailed", {"error_type": type(exc).__name__})
-            return None
+    def _try_worker_model_defaults(
+        self, prompt: str, *, context: Dict[str, Any] | None = None
+    ) -> Optional[str]:
+        """Submit the prompt to Worker's governed model path.
+
+        Stephanie sends no physical model id and does no local route selection:
+        Worker owns free-first routing, the preferred model and spending
+        authority. A Worker BLOCKED/failure raises ``WorkerGovernedError`` (a
+        ``ProviderInvocationError``) carrying Worker's failure code; it is not
+        swallowed, so this call can never silently continue on a different
+        model. The observed identity/cost/usage is retained for the caller.
+        """
+        bridge = self._bridge()
+        context = context or {}
+        policy = str(self._model_defaults.get("policy") or "default")
+        result = bridge.submit_governed(
+            prompt,
+            policy=policy,
+            data_policy=self._worker_data_policy(context),
+        )
+        self._model_defaults["_last_route"] = (
+            result.observed_id or result.observed_model or result.requested_route
+        )
+        self._model_defaults["_last_worker_result"] = result.as_metadata()
+        self.logger.log(
+            "LLMWorkerRoute",
+            {
+                "policy": result.policy,
+                "requested_route": result.requested_route,
+                "observed": result.observed_id or result.observed_model,
+                "provider": result.observed_provider,
+                "tier": result.economic_tier,
+                "cost_status": result.cost_status,
+            },
+        )
+        return result.text
 
     # --------------------- Public API ---------------------
 
@@ -160,19 +177,20 @@ class LLMService(Service):
                 self._append_prompt_history(context, agent_name, prompt, {"response": out}, preferences)
             return {"text": out, "model_name": props.get(NAME), "cached": True}
 
-        # Optional Worker-backed routing: free OpenCode route if one is admissible,
-        # else the cheapest paid opencode-go route within the cap when allowed.
-        # Any failure falls through to the normal provider below.
+        # Optional Worker-backed routing. Worker owns the model decision, so a
+        # BLOCKED/failure propagates with Worker's failure code instead of
+        # falling through to a different model for the same call. The normal
+        # provider below remains the path when Worker routing is not enabled.
         if self._model_defaults.get("enabled", False):
-            worker_text = self._try_worker_model_defaults(prompt)
-            if worker_text is not None:
-                if add_to_history:
-                    self._append_prompt_history(context, agent_name, prompt, {"response": worker_text}, preferences)
-                return {
-                    "text": worker_text,
-                    "model_name": self._model_defaults.get("_last_route") or "worker",
-                    "cached": False,
-                }
+            worker_text = self._try_worker_model_defaults(prompt, context=context)
+            if add_to_history:
+                self._append_prompt_history(context, agent_name, prompt, {"response": worker_text}, preferences)
+            return {
+                "text": worker_text,
+                "model_name": self._model_defaults.get("_last_route") or "worker",
+                "cached": False,
+                "worker": self._model_defaults.get("_last_worker_result"),
+            }
 
         # Call LLM
         try:

@@ -1,66 +1,67 @@
-# Worker Free OpenCode Models
+# Worker-backed model routing
 
-Stephanie can route model calls through the local **Worker**
-(`C:\Projects\worker`, loopback `http://127.0.0.1:7317`) to the free OpenCode
-models it advertises, and **falls back to its normal provider (Ollama)** when no
-free route is usable.
+Stephanie can submit model calls to the local **Worker**
+(`C:\Projects\worker`, loopback `http://127.0.0.1:7317`) through Worker's stable
+`/v1/work` contract. Implemented in `stephanie/services/worker_model_bridge.py`.
 
-Implemented in `stephanie/services/worker_model_bridge.py`.
+## Governed path (supported)
 
-## Policy
+Worker owns provider selection, free-first routing, the single preferred model
+and spending authority (`C:\Projects\worker\worker.models.yaml`). Stephanie
+names only an application policy and a data policy:
 
-Selection order (each tier is a hard stop before the next):
-
-1. **Free route** — only if it *probes* as admissible. Discovery alone is never
-   enough: free OpenCode routes are advertised but have historically been denied
-   through Worker's API path, so a probe (`POST /v1/models/probe`) is mandatory.
-2. **Cheapest paid `opencode-go` route under a hard price cap** — default cap
-   **$0.40 / million tokens**, provider fixed to `opencode-go`. Chosen by price
-   from Worker's own price data (`GET /v1/models/cli?max_price=0.40&sort=price`),
-   not by a nominated model name.
-3. **Ollama** — the normal provider, whenever neither of the above qualifies.
-
-Notes:
-
-- **Paid routes cannot be probe-verified.** Worker's probe endpoint rejects
-  non-zero-priced models (`MODEL_NOT_ELIGIBLE`), so tier 2 is price-selected and
-  falls back at call time if it fails.
-- **Data policy.** Free routes report `data_policy: training_allowed`; prompts
-  sent to them may be used for training. Paid `opencode-go` routes are
-  `private`. The operator has accepted the free-tier policy; keep private data on
-  Ollama or a paid/private route.
-- Current prices (illustrative): `muse-spark-1.2/1.3-contributor` $0.20,
-  `mimo-v2.5`/`mimo-v2.6-flash` $0.28, `deepseek-v4.1-flash` $0.60 (excluded by
-  the $0.40 cap), `gpt-6-luna` $0.75 (excluded).
-
-## How it works
-
-| Step | Endpoint | Purpose |
-|---|---|---|
-| Discover (free) | `GET /v1/models/cli?free=true` | list free routes (id, provider, price 0) |
-| Discover (paid) | `GET /v1/models/cli?max_price=0.40&sort=price` | cheapest `opencode-go` routes within the cap |
-| Probe | `POST /v1/models/probe` | confirm a **free** route is callable (`request_admissible` ≠ `BLOCKED`) |
-| Invoke | `POST /v1/work` | Worker has **no completion endpoint**; models run inside a Work task via its `CALL_MODEL` capability |
-
-Selection is negative-cached (`cache_ttl_seconds`, default 300s) so a failed
-probe is not repeated on every call. Discovery uses a longer timeout
-(`discovery_timeout`, default 90s) because it shells out to the OpenCode CLI.
-
-## Current live status
-
-As of this writing the local Worker advertises **12 free routes**, and **every
-one probed is not admissible**:
-
-```
-opencode-go/beam-free               status=FAILED http=503 admissible=BLOCKED
-opencode-go/longcat-2.5-preview-free status=FAILED http=503 admissible=BLOCKED
-opencode/space-bunny-free            status=FAILED http=503 admissible=BLOCKED
+```json
+{
+  "schema": "worker.work-request.v1",
+  "app": "stephanie",
+  "objective": "...",
+  "execution": { "backend": "model", "policy": "default" },
+  "parameters": { "data_policy": "private" }
+}
 ```
 
-This matches Worker's own documentation: the OpenCode "Free" entitlement returns
-`permission_denied`/unavailable through that API path ("free tier can only be
-used from within OpenCode"). So today the bridge correctly falls back to Ollama;
-it will start using a free route automatically if one ever probes as admissible.
+- **No physical model id** is sent. Stephanie does no discovery, probing or
+  price-based selection on this path.
+- **`data_policy` defaults to `private`.** Private content is refused by
+  training-enabled free routes; free routes are `training_allowed`. A caller
+  may pass `context["worker_data_policy"]` (or `model_defaults.data_policy`) to
+  declare a different Worker policy.
+- Worker's result is parsed into `WorkerModelResult`: observed model identity
+  (`observed_id`/`observed_model`/`observed_provider`), requested route and
+  policy, cost record, usage, execution state and fallback path.
+- A Worker **BLOCKED**/failure raises `WorkerModelBlocked` with Worker's
+  failure code (`free_pool_insufficient`, `data_policy_violation`,
+  `spending_not_authorized`, ...). HTTP/protocol errors raise
+  `WorkerRequestRejected`; an unreachable Worker raises `WorkerUnavailable`.
+  All are `ProviderInvocationError`s. `LLMService.complete()` does not swallow
+  them when Worker routing is enabled, so one call never silently continues on
+  a different model.
+
+Configuration (`model_defaults`):
+
+```yaml
+model_defaults:
+  enabled: false
+  worker_base_url: "http://127.0.0.1:7317"
+  policy: "default"        # named Worker policy
+  data_policy: "private"   # private | local_only | training_allowed
+```
+
+It is disabled by default. Enabling it requires a Worker policy that can serve
+the content's data policy: the bundled free-first policy resolves
+training-enabled free routes, so private content blocks by design.
+Subscription/paid policies additionally require deployment-level owner
+authority (`WORKER_OWNER_AUTHORIZED_POLICIES`) in the Worker process; a
+Stephanie config cannot grant it.
+
+## Legacy local selection (deprecated)
+
+`WorkerModelBridge.select_route()`, `select_free_models()`/`probe()` and
+`submit_prompt()` keep the old behaviour for existing callers: discover free
+OpenCode CLI models, probe them, then choose the cheapest capped
+`opencode-go` paid route when `allow_paid` is set, optionally honouring a
+`preferred_model` pin. This duplicates routing that Worker now owns; do not use
+it for new call sites.
 
 ## Check it
 
@@ -68,40 +69,15 @@ it will start using a free route automatically if one ever probes as admissible.
 venv\Scripts\python.exe scripts\worker_free_model_check.py --probe 3
 ```
 
-Prints Worker health, the advertised free routes, probe results, and whether the
-bridge would use a free route or fall back. Safe to run as a preflight.
-
-## API
-
-```python
-from stephanie.services.worker_model_bridge import (
-    WorkerModelBridge, WorkerModelProvider, prefer_free_route, FreeRouteUnavailable,
-)
-
-bridge = WorkerModelBridge()                 # default loopback base_url
-route = prefer_free_route(bridge=bridge)     # FreeRoute or None (never raises)
-if route is None:
-    ...                                      # use Ollama
-```
-
-`WorkerModelProvider` is a `stephanie.models.provider.ModelProvider` that raises
-`ProviderInvocationError` when no route is admissible, so a model runtime can
-layer it ahead of the existing provider with the fallback built in.
-
-## Not yet wired to the default call path
-
-`LLMService` still resolves models exactly as before. Wiring the bridge in front
-of `LLMService.complete/chat` (behind a `model_defaults.prefer_free` flag, so
-that an inadmissible route transparently falls through to Ollama) is the
-remaining step. It is deliberately separate because free routes are currently
-unavailable, so enabling it changes nothing today.
+Prints Worker health, the advertised free routes, probe results and what the
+legacy selector would choose. Safe to run as a preflight; it makes no paid call.
 
 ## Tests
 
 ```powershell
-venv\Scripts\python.exe -m pytest tests\test_worker_model_bridge.py -q
+venv\Scripts\python.exe -m pytest tests\test_worker_model_bridge.py tests\test_llm_service_worker_governance.py -q
 ```
 
-Covers route parsing, probe-result interpretation, admissible-route selection,
-negative caching, silent fallback when Worker is unreachable, Work-result text
-extraction, and the provider's `ProviderInvocationError` fallback contract.
+Covers the governed request shape (no model id, default policy, private data
+policy), observed identity/cost/usage parsing, controlled BLOCKED/HTTP/transport
+errors, the provider's governed path, and the legacy selection helpers.
